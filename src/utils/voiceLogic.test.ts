@@ -403,6 +403,37 @@ test('resolveSillyTavernVoice maps Valeria/Barbie/Navy presets, custom IDs, and 
   assert.match(voiceMap, /Navy: 6IZ0Ae2RE8wd443OMsV2/);
   assert.match(voiceMap, /Melisa: 4wDRKlxcHNOFO5kBvE81/);
   assert.match(voiceMap, /Cami: IJwM6jaXXaJ834MtUle6/);
+
+  const customPresets = [
+    {
+      slot: 1 as const,
+      label: 'Valeria · Nueva Cuenta',
+      voiceId: 'newValeriaId11111',
+      modelId: 'eleven_multilingual_v2' as const,
+      notes: '',
+      updatedAt: '',
+    },
+    {
+      slot: 5 as const,
+      label: 'Cami · Nueva Cuenta',
+      voiceId: 'newCamiId55555555',
+      modelId: 'eleven_flash_v2_5' as const,
+      notes: '',
+      updatedAt: '',
+    },
+  ];
+  const resolvedNewCami = resolveSillyTavernVoice('cami', undefined, customPresets);
+  assert.equal(resolvedNewCami.engine, 'elevenlabs');
+  if (resolvedNewCami.engine === 'elevenlabs') {
+    assert.equal(resolvedNewCami.voiceId, 'newCamiId55555555');
+    assert.equal(resolvedNewCami.modelId, 'eleven_flash_v2_5');
+  }
+
+  const invalidExplicitEleven = resolveSillyTavernVoice('bad', 'eleven_multilingual_v2', customPresets);
+  assert.equal(invalidExplicitEleven.engine, 'elevenlabs');
+  if (invalidExplicitEleven.engine === 'elevenlabs') {
+    assert.equal(invalidExplicitEleven.invalidVoiceId, true);
+  }
 });
 
 test('WAV-only profile helpers validate .wav files and derive clean profile names', () => {

@@ -341,6 +341,20 @@ export const DEFAULT_ELEVENLABS_PRESETS: ElevenLabsVoicePreset[] = [
   },
 ];
 
+// IDs semilla pertenecientes a la configuración histórica previa al cambio de cuenta.
+// Se mantienen solo como referencia inicial hasta que el usuario sincronice y reasigne
+// los voice_id reales de su cuenta actual de ElevenLabs.
+export const LEGACY_ELEVENLABS_SEED_IDS: ReadonlySet<string> = new Set([
+  '9oPKasc15pfAbMr7N6Gs',
+  'mPteaOsPT4FrQ0lJIVEm',
+  '6IZ0Ae2RE8wd443OMsV2',
+  '4wDRKlxcHNOFO5kBvE81',
+  'IJwM6jaXXaJ834MtUle6',
+  'EXAVITQu4vr4xnSDxMaL',
+  '21m00Tcm4TlvDq8ikWAM',
+  'XB0fDUnXU5powFXDhCwa',
+]);
+
 export const PROMPT_NEED_SCENARIOS: Array<{
   id: string;
   label: string;

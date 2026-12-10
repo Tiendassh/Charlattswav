@@ -623,6 +623,8 @@ export type ResolvedSillyTavernTarget =
       voiceId: string;
       modelId: ElevenLabsModelId;
       label: string;
+      presetSlot?: number;
+      invalidVoiceId?: boolean;
     }
   | {
       engine: 'gemini';
@@ -660,9 +662,18 @@ const OPENAI_BUILTIN_VOICES: ReadonlySet<string> = new Set([
   'verse',
 ]);
 
+const PRESET_ALIAS_BY_SLOT: Record<number, string[]> = {
+  1: ['valeria', 'preset-1', 'preset1'],
+  2: ['barbie', 'preset-2', 'preset2'],
+  3: ['navy', 'preset-3', 'preset3'],
+  4: ['melisa', 'preset-4', 'preset4'],
+  5: ['cami', 'preset-5', 'preset5'],
+};
+
 export function resolveSillyTavernVoice(
   voiceParam?: string,
-  modelParam?: string
+  modelParam?: string,
+  presets: ElevenLabsVoicePreset[] = DEFAULT_ELEVENLABS_PRESETS
 ): ResolvedSillyTavernTarget {
   const v = (voiceParam ?? '').trim();
   const vLower = v.toLowerCase();
@@ -675,57 +686,27 @@ export function resolveSillyTavernVoice(
         ? 'eleven_turbo_v2_5'
         : 'eleven_multilingual_v2';
 
-  const slot1 = DEFAULT_ELEVENLABS_PRESETS[0];
-  const slot2 = DEFAULT_ELEVENLABS_PRESETS[1];
-  const slot3 = DEFAULT_ELEVENLABS_PRESETS[2];
-  const slot4 = DEFAULT_ELEVENLABS_PRESETS[3];
-  const slot5 = DEFAULT_ELEVENLABS_PRESETS[4];
+  const activePresets = presets.length > 0 ? presets : DEFAULT_ELEVENLABS_PRESETS;
+  const slot1 = activePresets.find((p) => p.slot === 1) ?? activePresets[0] ?? DEFAULT_ELEVENLABS_PRESETS[0];
 
-  if (vLower === 'valeria' || vLower === 'preset-1' || vLower === 'preset1' || v === slot1.voiceId) {
-    return {
-      engine: 'elevenlabs',
-      voiceId: slot1.voiceId,
-      modelId: mLower.startsWith('eleven_') ? resolvedElModel : slot1.modelId,
-      label: slot1.label,
-    };
-  }
-  if (vLower === 'barbie' || vLower === 'preset-2' || vLower === 'preset2' || v === slot2.voiceId) {
-    return {
-      engine: 'elevenlabs',
-      voiceId: slot2.voiceId,
-      modelId: mLower.startsWith('eleven_') ? resolvedElModel : slot2.modelId,
-      label: slot2.label,
-    };
-  }
-  if (vLower === 'navy' || vLower === 'preset-3' || vLower === 'preset3' || v === slot3.voiceId) {
-    return {
-      engine: 'elevenlabs',
-      voiceId: slot3.voiceId,
-      modelId: mLower.startsWith('eleven_') ? resolvedElModel : slot3.modelId,
-      label: slot3.label,
-    };
-  }
-  if (
-    slot4 &&
-    (vLower === 'melisa' || vLower === 'preset-4' || vLower === 'preset4' || v === slot4.voiceId)
-  ) {
-    return {
-      engine: 'elevenlabs',
-      voiceId: slot4.voiceId,
-      modelId: mLower.startsWith('eleven_') ? resolvedElModel : slot4.modelId,
-      label: slot4.label,
-    };
-  }
-  if (
-    slot5 &&
-    (vLower === 'cami' || vLower === 'preset-5' || vLower === 'preset5' || v === slot5.voiceId)
-  ) {
-    return {
-      engine: 'elevenlabs',
-      voiceId: slot5.voiceId,
-      modelId: mLower.startsWith('eleven_') ? resolvedElModel : slot5.modelId,
-      label: slot5.label,
-    };
+  for (const preset of activePresets) {
+    const slotAliases = PRESET_ALIAS_BY_SLOT[preset.slot] ?? [];
+    const labelBase = preset.label.split('·')[0]?.trim().toLowerCase();
+    const matchesSlot =
+      slotAliases.includes(vLower) ||
+      vLower === preset.label.trim().toLowerCase() ||
+      (Boolean(labelBase) && vLower === labelBase) ||
+      (Boolean(preset.voiceId) && v === preset.voiceId);
+
+    if (matchesSlot) {
+      return {
+        engine: 'elevenlabs',
+        voiceId: preset.voiceId,
+        modelId: mLower.startsWith('eleven_') ? resolvedElModel : preset.modelId,
+        label: preset.label,
+        presetSlot: preset.slot,
+      };
+    }
   }
 
   if (GEMINI_SHORT_ALIASES[vLower]) {
@@ -744,6 +725,7 @@ export function resolveSillyTavernVoice(
         voiceId: slot1.voiceId,
         modelId: resolvedElModel,
         label: slot1.label,
+        presetSlot: slot1.slot,
       };
     }
     if (isValidElevenLabsVoiceId(v)) {
@@ -754,6 +736,13 @@ export function resolveSillyTavernVoice(
         label: `ElevenLabs · ${v.slice(0, 10)}`,
       };
     }
+    return {
+      engine: 'elevenlabs',
+      voiceId: v,
+      modelId: resolvedElModel,
+      label: `ElevenLabs · ${v.slice(0, 20)}`,
+      invalidVoiceId: true,
+    };
   }
 
   if (v && !v.includes('-') && !OPENAI_BUILTIN_VOICES.has(vLower) && v.length >= 15 && isValidElevenLabsVoiceId(v)) {
@@ -769,12 +758,14 @@ export function resolveSillyTavernVoice(
 }
 
 export function buildSillyTavernVoiceMap(presets: ElevenLabsVoicePreset[]): string {
+  const getBySlot = (slot: number, fallback: string) =>
+    presets.find((p) => p.slot === slot)?.voiceId || fallback;
   const lines = [
-    `Valeria: ${presets[0]?.voiceId || 'valeria'}`,
-    `Barbie: ${presets[1]?.voiceId || 'barbie'}`,
-    `Navy: ${presets[2]?.voiceId || 'navy'}`,
-    `Melisa: ${presets[3]?.voiceId || DEFAULT_ELEVENLABS_PRESETS[3]?.voiceId || 'melisa'}`,
-    `Cami: ${presets[4]?.voiceId || DEFAULT_ELEVENLABS_PRESETS[4]?.voiceId || 'cami'}`,
+    `Valeria: ${getBySlot(1, 'valeria')}`,
+    `Barbie: ${getBySlot(2, 'barbie')}`,
+    `Navy: ${getBySlot(3, 'navy')}`,
+    `Melisa: ${getBySlot(4, 'melisa')}`,
+    `Cami: ${getBySlot(5, 'cami')}`,
     'Julieta: julieta-misiones',
     'Valentina: valentina-ar',
     'Default: valeria',

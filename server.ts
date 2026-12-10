@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
   adaptScriptToRioplatense,
@@ -27,7 +28,7 @@ import {
   isChatterboxConfigured,
   synthesizeChatterboxSpeech,
 } from './src/server/chatterboxClient.ts';
-import { checkAllServicesHealth } from './src/server/servicesHealth.ts';
+import { checkAllServicesHealth, type ServiceProbeResult } from './src/server/servicesHealth.ts';
 import {
   applyCouponToOrder,
   findOperationalOrder,
@@ -43,12 +44,15 @@ import {
   isSupabaseConfigured,
   listAllVoices,
   listClips,
+  listElevenLabsPresets,
+  normalizeElevenLabsPresetsList,
   readClipAudio,
   readSampleAudio,
   removeClip,
   removeClonedVoice,
   saveClipAudio,
   saveReferenceSample,
+  saveServerElevenLabsPresets,
 } from './src/server/store.ts';
 import {
   buildChatterboxProfileSummary,
@@ -58,6 +62,7 @@ import {
   estimateMp3DurationSec,
   estimateWavDurationSec,
   getIntentionById,
+  isValidElevenLabsVoiceId,
   isValidGeminiVoice,
   normalizeChatterboxSettings,
   resolveSillyTavernVoice,
@@ -79,6 +84,8 @@ import type {
   CloningEngine,
   ContextScenarioId,
   DialogueLine,
+  ElevenLabsAccountVoice,
+  ElevenLabsVoicePreset,
   GeminiVoiceName,
   PacePreset,
   PersonalityArchetypeId,
@@ -164,7 +171,21 @@ function verifyElevenLabsToolSecret(req: express.Request): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
-async function startServer() {
+export interface ServerAppDeps {
+  fetchFn?: typeof fetch;
+  probeGemini?: () => Promise<ServiceProbeResult>;
+  probeChatterbox?: () => Promise<ServiceProbeResult>;
+  getElevenLabsPresets?: () => Promise<ElevenLabsVoicePreset[]>;
+  saveElevenLabsPresets?: (presets: unknown) => Promise<ElevenLabsVoicePreset[]>;
+  listVoicesFn?: () => Promise<VoiceProfile[]>;
+}
+
+export function createApiApp(deps: ServerAppDeps = {}): express.Express {
+  const fetchFn = deps.fetchFn ?? fetch;
+  const getPresets = deps.getElevenLabsPresets ?? listElevenLabsPresets;
+  const savePresets = deps.saveElevenLabsPresets ?? saveServerElevenLabsPresets;
+  const getCatalogVoices = deps.listVoicesFn ?? listAllVoices;
+
   const app = express();
   app.set('trust proxy', true);
   app.use(express.json({ limit: '25mb' }));
@@ -184,7 +205,11 @@ async function startServer() {
 
   app.get('/api/health/services', async (_req, res) => {
     try {
-      const report = await checkAllServicesHealth();
+      const report = await checkAllServicesHealth({
+        fetchFn,
+        probeGemini: deps.probeGemini,
+        probeChatterbox: deps.probeChatterbox,
+      });
       return res.status(200).json(report);
     } catch (err) {
       console.error('[GET /api/health/services]', err);
@@ -647,19 +672,118 @@ async function startServer() {
 
   app.get('/api/elevenlabs/voices', async (_req, res) => {
     if (!isElevenLabsConfigured()) {
-      return res.json({ configured: false, voices: [] });
+      return res.json({
+        configured: false,
+        canListVoices: false,
+        missingPermission: null,
+        voices: [],
+      });
     }
     try {
-      const voices = await listElevenLabsAccountVoices();
-      return res.json({ configured: true, voices });
+      const voices = await listElevenLabsAccountVoices(fetchFn);
+      return res.json({
+        configured: true,
+        canListVoices: true,
+        missingPermission: null,
+        voices,
+      });
     } catch (err) {
-      const status =
-        typeof err === 'object' && err !== null && 'statusCode' in err
-          ? Number((err as { statusCode?: unknown }).statusCode)
-          : 500;
+      const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : {};
+      const status = typeof errObj.statusCode === 'number' ? errObj.statusCode : 500;
+      const code = typeof errObj.code === 'string' ? errObj.code : 'ELEVENLABS_LIST_ERROR';
+      const missingPermission =
+        typeof errObj.missingPermission === 'string' ? errObj.missingPermission : null;
       const msg = err instanceof Error ? err.message : 'Error al consultar ElevenLabs.';
-      console.error('[GET /api/elevenlabs/voices]', err);
-      return res.status(status >= 400 ? status : 500).json({ configured: true, error: msg, voices: [] });
+      console.warn('[GET /api/elevenlabs/voices]', status, code);
+      return res.status(status >= 400 ? status : 500).json({
+        configured: true,
+        canListVoices: false,
+        missingPermission,
+        code,
+        error: msg,
+        voices: [],
+      });
+    }
+  });
+
+  app.get('/api/elevenlabs/presets', async (_req, res) => {
+    try {
+      const presets = await getPresets();
+      return res.json({ presets });
+    } catch (err) {
+      console.error('[GET /api/elevenlabs/presets]', err);
+      return res.status(500).json({ error: 'No se pudieron cargar los presets de ElevenLabs.' });
+    }
+  });
+
+  app.put('/api/elevenlabs/presets', async (req, res) => {
+    try {
+      const body = (req.body ?? {}) as {
+        presets?: unknown;
+        slot?: unknown;
+        label?: unknown;
+        voiceId?: unknown;
+        modelId?: unknown;
+        notes?: unknown;
+      };
+
+      const current = await getPresets();
+      let candidateList: unknown;
+
+      if (Array.isArray(body.presets)) {
+        for (const item of body.presets) {
+          if (typeof item === 'object' && item !== null && 'voiceId' in item) {
+            const rawId = typeof (item as { voiceId?: unknown }).voiceId === 'string'
+              ? (item as { voiceId: string }).voiceId.trim()
+              : '';
+            if (!isValidElevenLabsVoiceId(rawId)) {
+              return res.status(400).json({
+                error: `El Voice ID "${rawId || '(vacío)'}" no es válido (debe tener entre 8 y 64 caracteres alfanuméricos).`,
+                code: 'INVALID_VOICE_ID',
+              });
+            }
+          }
+        }
+        candidateList = body.presets;
+      } else if (typeof body.slot === 'number') {
+        const slot = body.slot;
+        if (![1, 2, 3, 4, 5].includes(slot)) {
+          return res.status(400).json({ error: 'El slot debe estar entre 1 y 5.' });
+        }
+        const rawId = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
+        if (!isValidElevenLabsVoiceId(rawId)) {
+          return res.status(400).json({
+            error: `El Voice ID "${rawId || '(vacío)'}" no es válido (debe tener entre 8 y 64 caracteres alfanuméricos).`,
+            code: 'INVALID_VOICE_ID',
+          });
+        }
+        candidateList = current.map((p) =>
+          p.slot === slot
+            ? {
+                ...p,
+                label:
+                  typeof body.label === 'string' && body.label.trim()
+                    ? body.label.trim().slice(0, 60)
+                    : p.label,
+                voiceId: rawId,
+                modelId: body.modelId ? normalizeElevenLabsModel(body.modelId) : p.modelId,
+                notes: typeof body.notes === 'string' ? body.notes.slice(0, 200) : p.notes,
+                updatedAt: new Date().toISOString(),
+              }
+            : p
+        );
+      } else {
+        return res.status(400).json({
+          error: 'Enviá { presets: [...] } o { slot, voiceId, ... } para actualizar los presets de ElevenLabs.',
+        });
+      }
+
+      const normalized = normalizeElevenLabsPresetsList(candidateList, current);
+      const saved = await savePresets(normalized);
+      return res.json({ ok: true, presets: saved });
+    } catch (err) {
+      console.error('[PUT /api/elevenlabs/presets]', err);
+      return res.status(500).json({ error: 'No se pudieron guardar los presets de ElevenLabs.' });
     }
   });
 
@@ -680,7 +804,7 @@ async function startServer() {
         });
       }
 
-      const result = await getConvaiSignedUrl(normalized);
+      const result = await getConvaiSignedUrl(normalized, fetchFn);
       return res.json(result);
     } catch (err) {
       const status =
@@ -707,10 +831,12 @@ async function startServer() {
 
       const voiceId = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
       const text = typeof body.text === 'string' ? body.text : '';
+      const currentPresets = await getPresets();
+      const matchedPreset = currentPresets.find((p) => p.voiceId === voiceId);
       const voiceLabel =
         typeof body.voiceLabel === 'string' && body.voiceLabel.trim()
           ? body.voiceLabel.trim().slice(0, 80)
-          : `ElevenLabs · ${voiceId.slice(0, 10)}`;
+          : matchedPreset?.label ?? `ElevenLabs · ${voiceId.slice(0, 10)}`;
       const title =
         typeof body.title === 'string' && body.title.trim()
           ? body.title.trim().slice(0, 80)
@@ -718,18 +844,22 @@ async function startServer() {
 
       const validation = validateElevenLabsTtsInput(text, voiceId);
       if (!validation.valid) {
-        return res.status(400).json({ error: validation.error });
+        return res.status(400).json({ error: validation.error, code: 'INVALID_INPUT' });
       }
 
       const modelId = normalizeElevenLabsModel(body.modelId);
       const settings = normalizeElevenLabsSettings(body.voiceSettings);
 
-      const { mp3Buffer, latencyMs } = await synthesizeElevenLabsSpeech({
-        text: text.trim(),
-        voiceId,
-        modelId,
-        settings,
-      });
+      const { mp3Buffer, latencyMs } = await synthesizeElevenLabsSpeech(
+        {
+          text: text.trim(),
+          voiceId,
+          modelId,
+          settings,
+          presetLabel: matchedPreset?.label ?? voiceLabel,
+        },
+        fetchFn
+      );
 
       const durationSec = estimateMp3DurationSec(mp3Buffer.byteLength);
       const clip = await saveClipAudio(
@@ -750,13 +880,17 @@ async function startServer() {
 
       return res.json({ clip });
     } catch (err) {
-      const status =
-        typeof err === 'object' && err !== null && 'statusCode' in err
-          ? Number((err as { statusCode?: unknown }).statusCode)
-          : 500;
+      const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : {};
+      const status = typeof errObj.statusCode === 'number' ? errObj.statusCode : 500;
+      const code = typeof errObj.code === 'string' ? errObj.code : 'ELEVENLABS_ERROR';
+      const failedVoiceId = typeof errObj.voiceId === 'string' ? errObj.voiceId : undefined;
       const msg = err instanceof Error ? err.message : 'Error al sintetizar con ElevenLabs.';
-      console.error('[POST /api/tts/elevenlabs]', err);
-      return res.status(status >= 400 ? status : 500).json({ error: msg });
+      console.warn('[POST /api/tts/elevenlabs]', status, code);
+      return res.status(status >= 400 ? status : 500).json({
+        error: msg,
+        code,
+        ...(failedVoiceId ? { voiceId: failedVoiceId } : {}),
+      });
     }
   });
 
@@ -878,18 +1012,68 @@ async function startServer() {
       });
     }
     try {
-      const voices = await listAllVoices();
+      const [voices, presets] = await Promise.all([getCatalogVoices(), getPresets()]);
+      const presetAliases = ['valeria', 'barbie', 'navy', 'melisa', 'cami'];
+
+      let accountVoices: ElevenLabsAccountVoice[] | null = null;
+      let elevenlabsCatalogStatus:
+        | 'ok'
+        | 'missing_voices_read'
+        | 'invalid_key'
+        | 'unconfigured'
+        | 'error' = isElevenLabsConfigured() ? 'error' : 'unconfigured';
+
+      if (isElevenLabsConfigured()) {
+        try {
+          accountVoices = await listElevenLabsAccountVoices(fetchFn);
+          elevenlabsCatalogStatus = 'ok';
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code)
+              : '';
+          if (code === 'ELEVENLABS_MISSING_VOICES_READ') {
+            elevenlabsCatalogStatus = 'missing_voices_read';
+          } else if (code === 'ELEVENLABS_INVALID_API_KEY') {
+            elevenlabsCatalogStatus = 'invalid_key';
+          } else {
+            elevenlabsCatalogStatus = 'error';
+          }
+        }
+      }
+
+      const accountIdSet = accountVoices
+        ? new Set(accountVoices.map((av) => av.voiceId))
+        : null;
+
+      const presetEntries = presets.map((p) => ({
+        id: presetAliases[p.slot - 1] ?? `preset-${p.slot}`,
+        name: p.label,
+        engine: 'elevenlabs' as const,
+        voiceId: p.voiceId,
+        modelId: p.modelId,
+        source: 'preset' as const,
+        inAccount: accountIdSet ? accountIdSet.has(p.voiceId) : null,
+      }));
+
+      const accountEntries = (accountVoices ?? []).map((av) => ({
+        id: av.voiceId,
+        name: `${av.name} (Cuenta ElevenLabs)`,
+        engine: 'elevenlabs' as const,
+        voiceId: av.voiceId,
+        category: av.category,
+        source: 'account' as const,
+      }));
+
       return res.json({
+        elevenlabsCatalogStatus,
         voices: [
-          { id: 'valeria', name: 'Valeria · ElevenLabs', engine: 'elevenlabs', voiceId: '9oPKasc15pfAbMr7N6Gs' },
-          { id: 'barbie', name: 'Barbie · ElevenLabs', engine: 'elevenlabs', voiceId: 'mPteaOsPT4FrQ0lJIVEm' },
-          { id: 'navy', name: 'Navy · ElevenLabs', engine: 'elevenlabs', voiceId: '6IZ0Ae2RE8wd443OMsV2' },
-          { id: 'melisa', name: 'Melisa · ElevenLabs', engine: 'elevenlabs', voiceId: '4wDRKlxcHNOFO5kBvE81' },
-          { id: 'cami', name: 'Cami · ElevenLabs', engine: 'elevenlabs', voiceId: 'IJwM6jaXXaJ834MtUle6' },
+          ...presetEntries,
+          ...accountEntries,
           ...voices.map((v) => ({
             id: v.id,
             name: v.name,
-            engine: 'gemini',
+            engine: v.cloningEngine === 'chatterbox' ? 'chatterbox' : 'gemini',
             region: v.region,
           })),
         ],
@@ -932,23 +1116,37 @@ async function startServer() {
           ? (body.intention as VoiceIntentionId)
           : 'atencion_empatica';
 
-      const target = resolveSillyTavernVoice(voiceParam, modelParam);
+      const presets = await getPresets();
+      const target = resolveSillyTavernVoice(voiceParam, modelParam, presets);
 
       if (target.engine === 'elevenlabs') {
+        if (target.invalidVoiceId) {
+          return res.status(400).json({
+            error: {
+              message: `El Voice ID "${target.voiceId}" no es válido para ElevenLabs. Asigná un voice_id real desde "Prompts & ElevenLabs" o PUT /api/elevenlabs/presets.`,
+              code: 'INVALID_VOICE_ID',
+              voice_id: target.voiceId,
+            },
+          });
+        }
         const intention = getIntentionById(intentionId);
-        const { mp3Buffer } = await synthesizeElevenLabsSpeech({
-          text: input,
-          voiceId: target.voiceId,
-          modelId: target.modelId,
-          settings: intention.elevenLabsDefaults,
-        });
+        const { mp3Buffer } = await synthesizeElevenLabsSpeech(
+          {
+            text: input,
+            voiceId: target.voiceId,
+            modelId: target.modelId,
+            settings: intention.elevenLabsDefaults,
+            presetLabel: target.label,
+          },
+          fetchFn
+        );
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('Content-Length', String(mp3Buffer.byteLength));
         res.setHeader('Cache-Control', 'no-store');
         return res.send(mp3Buffer);
       }
 
-      const voices = await listAllVoices();
+      const voices = await getCatalogVoices();
       const profile = voices.find((v) => v.id === target.voiceId) ?? voices[0];
       if (!profile) {
         return res.status(404).json({ error: { message: 'Perfil de voz no encontrado.' } });
@@ -1002,17 +1200,26 @@ async function startServer() {
       res.setHeader('Cache-Control', 'no-store');
       return res.send(wavBuffer);
     } catch (err) {
-      const mapped = mapGeminiError(err);
-      const status =
-        typeof err === 'object' && err !== null && 'statusCode' in err
-          ? Number((err as { statusCode?: unknown }).statusCode)
-          : mapped.status;
+      const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : {};
+      const hasExplicitStatus = typeof errObj.statusCode === 'number' && errObj.statusCode >= 400;
+      const mapped = hasExplicitStatus ? null : mapGeminiError(err);
+      const status = hasExplicitStatus ? Number(errObj.statusCode) : mapped!.status;
+      const code = typeof errObj.code === 'string' ? errObj.code : mapped?.code;
+      const failedVoiceId = typeof errObj.voiceId === 'string' ? errObj.voiceId : undefined;
       const msg =
-        err instanceof Error && !err.message.startsWith('{')
+        hasExplicitStatus && err instanceof Error
           ? err.message
-          : mapped.message;
-      console.warn('[POST /v1/audio/speech]', status, msg);
-      return res.status(status >= 400 ? status : 500).json({ error: { message: msg } });
+          : err instanceof Error && !err.message.startsWith('{')
+            ? err.message
+            : mapped?.message || 'Error interno en síntesis de voz.';
+      console.warn('[POST /v1/audio/speech]', status, code ?? 'ERROR');
+      return res.status(status >= 400 ? status : 500).json({
+        error: {
+          message: msg,
+          ...(code ? { code } : {}),
+          ...(failedVoiceId ? { voice_id: failedVoiceId } : {}),
+        },
+      });
     }
   });
 
@@ -1312,6 +1519,11 @@ async function startServer() {
     }
   );
 
+  return app;
+}
+
+async function startServer() {
+  const app = createApiApp();
   const isProd = process.env.NODE_ENV === 'production';
   const distDir = path.resolve(process.cwd(), 'dist');
 
@@ -1335,7 +1547,23 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+function isRunningAsMainModule(): boolean {
+  if (typeof process === 'undefined' || !Array.isArray(process.argv) || !process.argv[1]) {
+    return false;
+  }
+  try {
+    return (
+      fs.realpathSync(path.resolve(process.argv[1])) ===
+      fs.realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isRunningAsMainModule()) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

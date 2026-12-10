@@ -136,10 +136,11 @@ export default function App({ initialTheme }: AppProps) {
 
   async function refreshVoicesAndClips() {
     try {
-      const [voicesRes, clipsRes, healthRes] = await Promise.all([
+      const [voicesRes, clipsRes, healthRes, presetsRes] = await Promise.all([
         fetch('/api/voices'),
         fetch('/api/clips'),
         fetch('/api/health'),
+        fetch('/api/elevenlabs/presets'),
       ]);
       if (voicesRes.ok) {
         const vData = (await voicesRes.json()) as { voices?: VoiceProfile[] };
@@ -162,6 +163,16 @@ export default function App({ initialTheme }: AppProps) {
         setElevenlabsConfigured(Boolean(hData.elevenlabsConfigured));
         setChatterboxConfigured(Boolean(hData.chatterboxConfigured));
         setChatterboxBackend(hData.chatterboxBackend ?? 'unconfigured');
+      }
+      if (presetsRes.ok) {
+        const pData = (await presetsRes.json()) as { presets?: ElevenLabsVoicePreset[] };
+        if (Array.isArray(pData.presets) && pData.presets.length > 0) {
+          const synced = saveElevenLabsPresets(
+            pData.presets,
+            typeof window !== 'undefined' ? window.localStorage : null
+          );
+          setElevenLabsPresets(synced);
+        }
       }
     } catch {
       // Keep fallback seed catalog if offline during initial mount
@@ -193,14 +204,41 @@ export default function App({ initialTheme }: AppProps) {
     saveActiveElevenLabsSlot(slot, typeof window !== 'undefined' ? window.localStorage : null);
   }
 
-  function handleSaveElevenLabsPreset(updated: ElevenLabsVoicePreset) {
+  async function handleSaveElevenLabsPreset(updated: ElevenLabsVoicePreset) {
+    let nextPresets: ElevenLabsVoicePreset[] = [];
     setElevenLabsPresets((prev) => {
-      const next = prev.map((p) => (p.slot === updated.slot ? updated : p));
-      return saveElevenLabsPresets(
-        next,
+      nextPresets = saveElevenLabsPresets(
+        prev.map((p) => (p.slot === updated.slot ? updated : p)),
         typeof window !== 'undefined' ? window.localStorage : null
       );
+      return nextPresets;
     });
+
+    try {
+      const res = await fetch('/api/elevenlabs/presets', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slot: updated.slot,
+          label: updated.label,
+          voiceId: updated.voiceId,
+          modelId: updated.modelId,
+          notes: updated.notes,
+        }),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { presets?: ElevenLabsVoicePreset[] };
+        if (Array.isArray(data.presets) && data.presets.length > 0) {
+          const synced = saveElevenLabsPresets(
+            data.presets,
+            typeof window !== 'undefined' ? window.localStorage : null
+          );
+          setElevenLabsPresets(synced);
+        }
+      }
+    } catch {
+      // LocalStorage backup already updated
+    }
   }
 
   function handleChangePromptState(next: PromptConfiguratorState) {

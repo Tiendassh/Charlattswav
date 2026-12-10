@@ -99,7 +99,9 @@ export async function probeGeminiHealth(): Promise<ServiceProbeResult> {
   }
 }
 
-export async function probeElevenLabsHealth(): Promise<ServiceProbeResult> {
+export async function probeElevenLabsHealth(
+  fetchFn: typeof fetch = fetch
+): Promise<ServiceProbeResult> {
   const apiKey = getConfiguredElevenLabsApiKey();
   if (!apiKey) {
     return {
@@ -108,13 +110,18 @@ export async function probeElevenLabsHealth(): Promise<ServiceProbeResult> {
       httpStatus: 500,
       latencyMs: 0,
       detail: 'Falta ELEVENLABS_API_KEY en variables de entorno.',
+      meta: {
+        state: 'missing_key',
+        canSynthesize: false,
+        canListVoices: false,
+      },
     };
   }
 
   const startedAt = Date.now();
 
   try {
-    const res = await fetch('https://api.elevenlabs.io/v1/voices', {
+    const res = await fetchFn('https://api.elevenlabs.io/v1/voices', {
       method: 'GET',
       headers: {
         'xi-api-key': apiKey,
@@ -130,16 +137,21 @@ export async function probeElevenLabsHealth(): Promise<ServiceProbeResult> {
         ok: true,
         httpStatus: 200,
         latencyMs: Date.now() - startedAt,
-        detail: 'Conexión OK con ElevenLabs API.',
-        meta: { voicesCount: Array.isArray(data.voices) ? data.voices.length : 0 },
+        detail: 'Conexión OK con ElevenLabs API (síntesis y listado de voces habilitados).',
+        meta: {
+          state: 'connected',
+          canSynthesize: true,
+          canListVoices: true,
+          voicesCount: Array.isArray(data.voices) ? data.voices.length : 0,
+        },
       };
     }
 
     const body = await res.text().catch(() => '');
     const parsed = extractSafeElevenLabsError(res.status, body);
 
-    if (res.status === 401 && parsed.errorStatus === 'missing_permissions') {
-      const modelsRes = await fetch('https://api.elevenlabs.io/v1/models', {
+    if ((res.status === 401 || res.status === 403) && parsed.errorStatus === 'missing_permissions') {
+      const modelsRes = await fetchFn('https://api.elevenlabs.io/v1/models', {
         method: 'GET',
         headers: {
           'xi-api-key': apiKey,
@@ -154,10 +166,28 @@ export async function probeElevenLabsHealth(): Promise<ServiceProbeResult> {
           httpStatus: 200,
           latencyMs: Date.now() - startedAt,
           detail:
-            'Conexión OK con ElevenLabs API (clave válida para TTS; sin permiso voices_read para listar catálogo).',
-          meta: { scopedKey: true, missingVoicesRead: true },
+            'Clave ELEVENLABS_API_KEY válida para síntesis TTS, pero sin permiso voices_read para listar voces de la cuenta.',
+          meta: {
+            state: 'missing_voices_read',
+            scopedKey: true,
+            missingVoicesRead: true,
+            canSynthesize: true,
+            canListVoices: false,
+          },
         };
       }
+      return {
+        configured: true,
+        ok: false,
+        httpStatus: modelsRes.status,
+        latencyMs: Date.now() - startedAt,
+        detail: 'ELEVENLABS_API_KEY inválida o sin permisos.',
+        meta: {
+          state: 'invalid_key',
+          canSynthesize: false,
+          canListVoices: false,
+        },
+      };
     }
 
     return {
@@ -166,7 +196,12 @@ export async function probeElevenLabsHealth(): Promise<ServiceProbeResult> {
       httpStatus: res.status,
       latencyMs: Date.now() - startedAt,
       detail: parsed.detail,
-      meta: parsed.errorStatus ? { errorStatus: parsed.errorStatus } : undefined,
+      meta: {
+        state: res.status === 401 || res.status === 403 ? 'invalid_key' : 'error',
+        ...(parsed.errorStatus ? { errorStatus: parsed.errorStatus } : {}),
+        canSynthesize: false,
+        canListVoices: false,
+      },
     };
   } catch (err) {
     const isTimeout =
@@ -177,6 +212,11 @@ export async function probeElevenLabsHealth(): Promise<ServiceProbeResult> {
       httpStatus: isTimeout ? 504 : 502,
       latencyMs: Date.now() - startedAt,
       detail: isTimeout ? 'Timeout consultando ElevenLabs.' : 'Error de red con ElevenLabs.',
+      meta: {
+        state: isTimeout ? 'timeout' : 'network_error',
+        canSynthesize: false,
+        canListVoices: false,
+      },
     };
   }
 }
@@ -308,11 +348,15 @@ export async function probeChatterboxHealth(): Promise<ServiceProbeResult> {
   }
 }
 
-export async function checkAllServicesHealth(): Promise<ServicesHealthReport> {
+export async function checkAllServicesHealth(deps?: {
+  fetchFn?: typeof fetch;
+  probeGemini?: () => Promise<ServiceProbeResult>;
+  probeChatterbox?: () => Promise<ServiceProbeResult>;
+}): Promise<ServicesHealthReport> {
   const [gemini, elevenlabs, chatterbox] = await Promise.all([
-    probeGeminiHealth(),
-    probeElevenLabsHealth(),
-    probeChatterboxHealth(),
+    deps?.probeGemini ? deps.probeGemini() : probeGeminiHealth(),
+    probeElevenLabsHealth(deps?.fetchFn),
+    deps?.probeChatterbox ? deps.probeChatterbox() : probeChatterboxHealth(),
   ]);
 
   return {

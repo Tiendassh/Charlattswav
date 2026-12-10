@@ -14,7 +14,7 @@ const ALLOWED_MODELS: ReadonlySet<string> = new Set([
 ]);
 
 export function getConfiguredElevenLabsApiKey(): string | null {
-  const key = (process.env.ELEVENLABS_API_KEY || process.env.elevenlabs_api_key)?.trim();
+  const key = process.env.ELEVENLABS_API_KEY?.trim();
   if (!key) return null;
   if (key === 'MY_ELEVENLABS_API_KEY' || key.includes('YOUR_ELEVENLABS')) return null;
   if (key.length < 12) return null;
@@ -30,12 +30,40 @@ function getElevenLabsApiKey(): string {
   if (!key) {
     throw Object.assign(
       new Error(
-        'Falta configurar ELEVENLABS_API_KEY en el servidor (.env o variables de entorno en Render/VPS).'
+        'Falta configurar ELEVENLABS_API_KEY en el entorno del servidor (Render Environment / .env).'
       ),
       { statusCode: 500, code: 'MISSING_ELEVENLABS_KEY' }
     );
   }
   return key;
+}
+
+export interface ElevenLabsParsedError {
+  errorStatus?: string;
+  message: string;
+}
+
+export function parseElevenLabsErrorBody(rawBody: string, httpStatus: number): ElevenLabsParsedError {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      detail?: { status?: unknown; message?: unknown } | string;
+    };
+    if (typeof parsed.detail === 'object' && parsed.detail !== null) {
+      const errorStatus =
+        typeof parsed.detail.status === 'string' ? parsed.detail.status : undefined;
+      const message =
+        typeof parsed.detail.message === 'string'
+          ? parsed.detail.message.slice(0, 220)
+          : errorStatus || `HTTP ${httpStatus}`;
+      return { errorStatus, message };
+    }
+    if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      return { message: parsed.detail.trim().slice(0, 220) };
+    }
+  } catch {
+    // Ignore non-JSON body
+  }
+  return { message: rawBody.slice(0, 180) || `HTTP ${httpStatus}` };
 }
 
 function clampUnit(value: unknown, fallback: number): number {
@@ -60,25 +88,36 @@ export function normalizeElevenLabsModel(raw: unknown): ElevenLabsModelId {
     : 'eleven_multilingual_v2';
 }
 
-export async function synthesizeElevenLabsSpeech(params: {
-  text: string;
-  voiceId: string;
-  modelId: ElevenLabsModelId;
-  settings: ElevenLabsVoiceSettings;
-}): Promise<{ mp3Buffer: Buffer; latencyMs: number }> {
+export async function synthesizeElevenLabsSpeech(
+  params: {
+    text: string;
+    voiceId: string;
+    modelId: ElevenLabsModelId;
+    settings: ElevenLabsVoiceSettings;
+    presetLabel?: string;
+  },
+  fetchFn: typeof fetch = fetch
+): Promise<{ mp3Buffer: Buffer; latencyMs: number }> {
   const apiKey = getElevenLabsApiKey();
   const cleanVoiceId = params.voiceId.trim();
+  const labelHint = params.presetLabel ? ` (${params.presetLabel})` : '';
   if (!isValidElevenLabsVoiceId(cleanVoiceId)) {
-    throw Object.assign(new Error('El Voice ID de ElevenLabs no es válido.'), {
-      statusCode: 400,
-      code: 'INVALID_VOICE_ID',
-    });
+    throw Object.assign(
+      new Error(
+        `El Voice ID "${cleanVoiceId || '(vacío)'}"${labelHint} de ElevenLabs no es válido. Asigná un voice_id real desde "Prompts & ElevenLabs" o PUT /api/elevenlabs/presets.`
+      ),
+      {
+        statusCode: 400,
+        code: 'INVALID_VOICE_ID',
+        voiceId: cleanVoiceId,
+      }
+    );
   }
 
   const startedAt = Date.now();
   const url = `${ELEVENLABS_BASE_URL}/text-to-speech/${encodeURIComponent(cleanVoiceId)}?output_format=mp3_44100_128`;
 
-  const res = await fetch(url, {
+  const res = await fetchFn(url, {
     method: 'POST',
     headers: {
       'xi-api-key': apiKey,
@@ -99,27 +138,71 @@ export async function synthesizeElevenLabsSpeech(params: {
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    const parsed = parseElevenLabsErrorBody(errText, res.status);
+    const errStatus = parsed.errorStatus ?? '';
+
+    if (res.status === 404 || errStatus === 'voice_not_found') {
+      throw Object.assign(
+        new Error(
+          `El Voice ID "${cleanVoiceId}"${labelHint} no existe en la cuenta actual de ElevenLabs (puede pertenecer a la cuenta anterior). Sincronizá las voces de tu cuenta nueva en "Prompts & ElevenLabs" y reasigná ese slot o envialo vía PUT /api/elevenlabs/presets.`
+        ),
+        {
+          statusCode: 404,
+          code: 'ELEVENLABS_VOICE_NOT_FOUND',
+          voiceId: cleanVoiceId,
+          presetLabel: params.presetLabel,
+        }
+      );
+    }
+
     if (res.status === 401 || res.status === 403) {
+      if (errStatus === 'invalid_api_key') {
+        throw Object.assign(
+          new Error(
+            'La clave ELEVENLABS_API_KEY es inválida o fue revocada. Actualizala en las variables de entorno de Render con la clave de tu cuenta nueva.'
+          ),
+          { statusCode: 401, code: 'ELEVENLABS_INVALID_API_KEY' }
+        );
+      }
+
+      if (errStatus === 'missing_permissions' && /text_to_speech/i.test(parsed.message)) {
+        throw Object.assign(
+          new Error(
+            'La clave ELEVENLABS_API_KEY no tiene permiso de síntesis (text_to_speech) en ElevenLabs.'
+          ),
+          { statusCode: 403, code: 'ELEVENLABS_MISSING_TTS_PERMISSION' }
+        );
+      }
+
       throw Object.assign(
-        new Error('La clave ELEVENLABS_API_KEY es inválida o no tiene permisos.'),
-        { statusCode: 403, code: 'ELEVENLABS_AUTH_ERROR' }
+        new Error(
+          `No estás autorizado a usar el Voice ID "${cleanVoiceId}"${labelHint} en la cuenta actual de ElevenLabs (${errStatus || `HTTP ${res.status}`}). Reasignalo por una voz disponible de tu cuenta actual en "Prompts & ElevenLabs" o vía PUT /api/elevenlabs/presets.`
+        ),
+        {
+          statusCode: 403,
+          code: 'ELEVENLABS_VOICE_UNAUTHORIZED',
+          voiceId: cleanVoiceId,
+          presetLabel: params.presetLabel,
+        }
       );
     }
-    if (res.status === 404) {
-      throw Object.assign(
-        new Error(`No se encontró el Voice ID "${cleanVoiceId}" en tu cuenta de ElevenLabs.`),
-        { statusCode: 404, code: 'ELEVENLABS_VOICE_NOT_FOUND' }
-      );
-    }
+
     if (res.status === 429) {
       throw Object.assign(
         new Error('Se alcanzó el límite de cuota o concurrencia de ElevenLabs.'),
-        { statusCode: 429, code: 'ELEVENLABS_QUOTA' }
+        { statusCode: 429, code: 'ELEVENLABS_QUOTA', voiceId: cleanVoiceId }
       );
     }
+
     throw Object.assign(
-      new Error(`Error de ElevenLabs (${res.status}): ${errText.slice(0, 180) || 'fallo en síntesis.'}`),
-      { statusCode: res.status >= 400 ? res.status : 502, code: 'ELEVENLABS_ERROR' }
+      new Error(
+        `Error de ElevenLabs (${res.status}) al usar "${cleanVoiceId}"${labelHint}: ${parsed.message}`
+      ),
+      {
+        statusCode: res.status >= 400 ? res.status : 502,
+        code: 'ELEVENLABS_ERROR',
+        voiceId: cleanVoiceId,
+      }
     );
   }
 
@@ -130,9 +213,11 @@ export async function synthesizeElevenLabsSpeech(params: {
   };
 }
 
-export async function listElevenLabsAccountVoices(): Promise<ElevenLabsAccountVoice[]> {
+export async function listElevenLabsAccountVoices(
+  fetchFn: typeof fetch = fetch
+): Promise<ElevenLabsAccountVoice[]> {
   const apiKey = getElevenLabsApiKey();
-  const res = await fetch(`${ELEVENLABS_BASE_URL}/voices`, {
+  const res = await fetchFn(`${ELEVENLABS_BASE_URL}/voices`, {
     method: 'GET',
     headers: {
       'xi-api-key': apiKey,
@@ -141,8 +226,33 @@ export async function listElevenLabsAccountVoices(): Promise<ElevenLabsAccountVo
   });
 
   if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const parsed = parseElevenLabsErrorBody(errText, res.status);
+    if ((res.status === 401 || res.status === 403) && parsed.errorStatus === 'missing_permissions') {
+      throw Object.assign(
+        new Error(
+          'La clave ELEVENLABS_API_KEY no tiene permiso voices_read para listar las voces de la cuenta. La síntesis TTS puede seguir funcionando si ingresás un voice_id válido manualmente o si habilitás voices_read en ElevenLabs.'
+        ),
+        {
+          statusCode: 403,
+          code: 'ELEVENLABS_MISSING_VOICES_READ',
+          missingPermission: 'voices_read',
+        }
+      );
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw Object.assign(
+        new Error(
+          'La clave ELEVENLABS_API_KEY es inválida o fue rechazada por ElevenLabs. Verificá la variable ELEVENLABS_API_KEY en Render.'
+        ),
+        {
+          statusCode: res.status,
+          code: 'ELEVENLABS_INVALID_API_KEY',
+        }
+      );
+    }
     throw Object.assign(
-      new Error('No se pudo obtener el catálogo de voces desde ElevenLabs.'),
+      new Error(`No se pudo obtener el catálogo de voces desde ElevenLabs (${parsed.message}).`),
       { statusCode: res.status >= 400 ? res.status : 502, code: 'ELEVENLABS_LIST_ERROR' }
     );
   }
@@ -161,7 +271,7 @@ export async function listElevenLabsAccountVoices(): Promise<ElevenLabsAccountVo
     .filter((v): v is { voice_id: string; name: string; category?: string; labels?: Record<string, string>; preview_url?: string } =>
       Boolean(v.voice_id && v.name)
     )
-    .slice(0, 60)
+    .slice(0, 100)
     .map((v) => ({
       voiceId: v.voice_id,
       name: v.name,
@@ -181,7 +291,10 @@ export function normalizeElevenLabsAgentId(raw: unknown): string | null {
   return trimmed;
 }
 
-export async function getConvaiSignedUrl(agentId: string): Promise<{
+export async function getConvaiSignedUrl(
+  agentId: string,
+  fetchFn: typeof fetch = fetch
+): Promise<{
   ok: true;
   agentId: string;
   signedUrl: string | null;
@@ -208,7 +321,7 @@ export async function getConvaiSignedUrl(agentId: string): Promise<{
   }
 
   const url = `${ELEVENLABS_BASE_URL}/convai/conversation/get-signed-url?agent_id=${encodeURIComponent(cleanAgentId)}`;
-  const res = await fetch(url, {
+  const res = await fetchFn(url, {
     method: 'GET',
     headers: {
       'xi-api-key': apiKey,

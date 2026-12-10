@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import {
+  LEGACY_ELEVENLABS_SEED_IDS,
   PROMPT_NEED_SCENARIOS,
   PROMPT_SPEECH_RULES,
   VOICE_INTENTIONS,
@@ -71,8 +72,10 @@ export function PromptsAndElevenLabsView({
   const [presetSaved, setPresetSaved] = useState(false);
 
   const [accountVoices, setAccountVoices] = useState<ElevenLabsAccountVoice[]>([]);
+  const [hasSyncedAccount, setHasSyncedAccount] = useState(false);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [missingVoicesRead, setMissingVoicesRead] = useState(false);
 
   const [isRefining, setIsRefining] = useState(false);
   const [refineError, setRefineError] = useState<string | null>(null);
@@ -140,16 +143,29 @@ export function PromptsAndElevenLabsView({
   async function handleLoadAccountVoices() {
     setLoadingLibrary(true);
     setLibraryError(null);
+    setMissingVoicesRead(false);
     try {
       const result = await fetchApiJson<{
         configured?: boolean;
+        canListVoices?: boolean;
+        missingPermission?: string | null;
         voices?: ElevenLabsAccountVoice[];
         error?: string;
       }>('/api/elevenlabs/voices');
+      if (result.data?.missingPermission === 'voices_read') {
+        setMissingVoicesRead(true);
+        setAccountVoices([]);
+        setLibraryError(
+          result.error ||
+            'La clave ELEVENLABS_API_KEY no tiene permiso voices_read para listar voces. Igual podés pegar manualmente un voice_id válido de tu cuenta actual o habilitar voices_read en ElevenLabs.'
+        );
+        return;
+      }
       if (!result.ok || result.error) {
         throw new Error(result.error || 'No se pudieron consultar las voces de ElevenLabs.');
       }
       setAccountVoices(result.data?.voices ?? []);
+      setHasSyncedAccount(true);
     } catch (err) {
       setLibraryError(
         err instanceof Error ? err.message : 'Error al conectar con la librería ElevenLabs.'
@@ -247,11 +263,11 @@ export function PromptsAndElevenLabsView({
               id="elevenlabs-presets-heading"
               className="text-lg font-semibold text-slate-900 dark:text-slate-100"
             >
-              Integración ElevenLabs · 4 Presets de ID de Voz
+              Integración ElevenLabs · 5 Presets de ID de Voz
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              Guardá hasta 4 Voice IDs de ElevenLabs (voces clonadas o librería) para alternarlos
-              rápidamente en el Estudio de Voz y en el Módulo de Llamadas.
+              Enlazá Valeria, Barbie, Navy, Melisa y Cami con los Voice IDs reales de tu cuenta
+              actual de ElevenLabs para usarlos en el Estudio, Llamadas y SillyTavern.
             </p>
           </div>
 
@@ -281,6 +297,10 @@ export function PromptsAndElevenLabsView({
           {elevenLabsPresets.map((preset) => {
             const isEditing = editingSlot === preset.slot;
             const isActive = activeSlot === preset.slot;
+            const inSyncedAccount = hasSyncedAccount
+              ? accountVoices.some((av) => av.voiceId === preset.voiceId)
+              : null;
+            const isLegacySeed = LEGACY_ELEVENLABS_SEED_IDS.has(preset.voiceId);
             return (
               <div
                 key={preset.slot}
@@ -313,6 +333,19 @@ export function PromptsAndElevenLabsView({
                   <p className="text-slate-500 dark:text-slate-400 truncate">
                     Modelo: <span className="font-mono">{preset.modelId}</span>
                   </p>
+                  {inSyncedAccount === true ? (
+                    <p className="text-emerald-700 dark:text-emerald-400 font-medium">
+                      Disponible en cuenta actual
+                    </p>
+                  ) : inSyncedAccount === false ? (
+                    <p className="text-red-700 dark:text-red-400 font-medium">
+                      No figura en cuenta actual · reasignar ID
+                    </p>
+                  ) : isLegacySeed ? (
+                    <p className="text-amber-700 dark:text-amber-400">
+                      ID semilla previo · verificar o reasignar
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="flex items-center gap-2 pt-1">
@@ -351,7 +384,7 @@ export function PromptsAndElevenLabsView({
                 Editar Preset #{editingSlot}
               </h3>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                Guardado persistente en el navegador
+                Sincronizado con servidor y navegador
               </span>
             </div>
 
@@ -405,7 +438,7 @@ export function PromptsAndElevenLabsView({
                 type="text"
                 value={draftVoiceId}
                 onChange={(e) => setDraftVoiceId(e.target.value)}
-                placeholder="Ej: 9oPKasc15pfAbMr7N6Gs"
+                placeholder="Pegá el voice_id real desde tu cuenta de ElevenLabs"
                 className="w-full font-mono rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-blue-600 focus:outline-none"
               />
             </div>
@@ -478,19 +511,28 @@ export function PromptsAndElevenLabsView({
             </div>
 
             {libraryError && (
-              <p className="text-xs text-red-700 dark:text-red-400">{libraryError}</p>
+              <div
+                className={`p-2.5 rounded-lg text-xs border ${
+                  missingVoicesRead
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-800 dark:text-amber-200'
+                    : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+                }`}
+              >
+                {libraryError}
+              </div>
             )}
 
             {!elevenlabsConfigured ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed pt-2">
                 Cargá <span className="font-mono">ELEVENLABS_API_KEY</span> en tu archivo{' '}
                 <span className="font-mono">.env</span> o en Environment de Render para listar tus
-                voces clonadas y generar audio MP3 desde el servidor.
+                voces y generar audio MP3 desde el servidor.
               </p>
             ) : accountVoices.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 pt-2">
-                Presioná <strong>Sincronizar</strong> para traer las voces disponibles en tu cuenta
-                ElevenLabs.
+                {hasSyncedAccount
+                  ? 'La cuenta respondió sin voces disponibles.'
+                  : 'Presioná Sincronizar para traer los voice_id reales disponibles en tu cuenta actual de ElevenLabs.'}
               </p>
             ) : (
               <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 border border-slate-100 dark:border-slate-800 rounded-lg">
@@ -511,7 +553,10 @@ export function PromptsAndElevenLabsView({
                       type="button"
                       onClick={() => {
                         setDraftVoiceId(v.voiceId);
-                        setDraftLabel(`Preset ${editingSlot} · ${v.name}`);
+                        const roleBase = draftLabel.split('·')[0]?.trim();
+                        setDraftLabel(
+                          roleBase ? `${roleBase} · ${v.name}` : `Preset ${editingSlot} · ${v.name}`
+                        );
                       }}
                       className="px-2.5 py-1 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-medium hover:bg-blue-100 dark:hover:bg-blue-900/60 shrink-0"
                     >

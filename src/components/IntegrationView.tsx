@@ -174,8 +174,8 @@ Content-Type: application/json
 Provider Endpoint (URL):
 ${origin}/v1/audio/speech
 
-API Key (solo si definiste VOZSUR_API_TOKEN en Render/.env):
-vozsur-test
+API Key / TTS_API_KEY (Bearer Token; obligatorio solo si definiste VOZSUR_API_TOKEN en Render):
+<TU_VOZSUR_API_TOKEN>
 
 Model:
 ${engine === 'elevenlabs' ? activePreset.modelId : engine === 'chatterbox' ? 'chatterbox' : 'tts-1'}
@@ -185,6 +185,7 @@ Valeria: valeria
 Barbie: barbie
 Navy: navy
 Melisa: melisa
+Cami: cami
 Julieta: julieta-misiones
 Valentina: valentina-ar
 Default: ${engine === 'elevenlabs' ? 'valeria' : engine === 'chatterbox' ? (chatterboxTargetVoice?.id ?? 'valentina-ar') : activeVoice?.id ?? 'valentina-ar'}`;

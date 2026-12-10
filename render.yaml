@@ -15,6 +15,16 @@ services:
         sync: false
       - key: ELEVENLABS_API_KEY
         sync: false
+      - key: ELEVENLABS_VOICE_VALERIA
+        sync: false
+      - key: ELEVENLABS_VOICE_BARBIE
+        sync: false
+      - key: ELEVENLABS_VOICE_NAVY
+        sync: false
+      - key: ELEVENLABS_VOICE_MELISA
+        sync: false
+      - key: ELEVENLABS_VOICE_CAMI
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

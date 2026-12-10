@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
   BASE_ARGENTINE_VOICES,
+  DEFAULT_ELEVENLABS_PRESETS,
   INITIAL_CLONED_TEST_VOICES,
 } from '../data/catalog.ts';
 import type {
@@ -14,12 +15,14 @@ import type {
   ChatterboxSettings,
   CloningEngine,
   ContextScenarioId,
+  ElevenLabsModelId,
+  ElevenLabsVoicePreset,
   GeminiVoiceName,
   GeneratedClip,
   PersonalityArchetypeId,
   VoiceProfile,
 } from '../types/voice.ts';
-import { sanitizeId } from '../utils/voiceLogic.ts';
+import { isValidElevenLabsVoiceId, sanitizeId } from '../utils/voiceLogic.ts';
 
 const DATA_ROOT = path.resolve(process.cwd(), 'data');
 const CLIPS_DIR = path.resolve(DATA_ROOT, 'clips');
@@ -29,6 +32,7 @@ const STORE_FILE = path.resolve(DATA_ROOT, 'store.json');
 interface PersistedData {
   clonedVoices: VoiceProfile[];
   clips: GeneratedClip[];
+  elevenLabsPresets?: ElevenLabsVoicePreset[];
 }
 
 interface ClonedVoiceRow {
@@ -119,6 +123,9 @@ function readLocalStore(): PersistedData {
         ? parsed.clonedVoices
         : INITIAL_CLONED_TEST_VOICES,
       clips: Array.isArray(parsed.clips) ? parsed.clips : [],
+      elevenLabsPresets: Array.isArray(parsed.elevenLabsPresets)
+        ? parsed.elevenLabsPresets
+        : undefined,
     };
   } catch {
     return {
@@ -623,3 +630,134 @@ export async function removeClip(id: string): Promise<boolean> {
   }
   return true;
 }
+
+const ELEVENLABS_PRESETS_STORAGE_PATH = 'config/elevenlabs-presets.json';
+const ALLOWED_ELEVENLABS_MODELS: ReadonlySet<string> = new Set([
+  'eleven_multilingual_v2',
+  'eleven_flash_v2_5',
+  'eleven_turbo_v2_5',
+]);
+
+let cachedRemotePresets: { presets: ElevenLabsVoicePreset[]; loadedAt: number } | null = null;
+
+function buildEnvOverriddenDefaultPresets(): ElevenLabsVoicePreset[] {
+  const envMap: Record<number, string | undefined> = {
+    1: process.env.ELEVENLABS_VOICE_VALERIA?.trim(),
+    2: process.env.ELEVENLABS_VOICE_BARBIE?.trim(),
+    3: process.env.ELEVENLABS_VOICE_NAVY?.trim(),
+    4: process.env.ELEVENLABS_VOICE_MELISA?.trim(),
+    5: process.env.ELEVENLABS_VOICE_CAMI?.trim(),
+  };
+
+  return DEFAULT_ELEVENLABS_PRESETS.map((def) => {
+    const envVoiceId = envMap[def.slot];
+    if (envVoiceId && isValidElevenLabsVoiceId(envVoiceId)) {
+      return {
+        ...def,
+        voiceId: envVoiceId,
+      };
+    }
+    return { ...def };
+  });
+}
+
+export function normalizeElevenLabsPresetsList(
+  raw: unknown,
+  base: ElevenLabsVoicePreset[] = buildEnvOverriddenDefaultPresets()
+): ElevenLabsVoicePreset[] {
+  const list = Array.isArray(raw) ? raw : [];
+  return base.map((def) => {
+    const match = list.find(
+      (item): item is Partial<ElevenLabsVoicePreset> =>
+        typeof item === 'object' && item !== null && (item as { slot?: unknown }).slot === def.slot
+    );
+    if (!match) return { ...def };
+
+    const candidateVoiceId =
+      typeof match.voiceId === 'string' ? match.voiceId.trim().slice(0, 64) : '';
+    const modelId: ElevenLabsModelId =
+      typeof match.modelId === 'string' && ALLOWED_ELEVENLABS_MODELS.has(match.modelId)
+        ? (match.modelId as ElevenLabsModelId)
+        : def.modelId;
+
+    return {
+      slot: def.slot,
+      label:
+        typeof match.label === 'string' && match.label.trim()
+          ? match.label.trim().slice(0, 60)
+          : def.label,
+      voiceId: isValidElevenLabsVoiceId(candidateVoiceId) ? candidateVoiceId : def.voiceId,
+      modelId,
+      notes: typeof match.notes === 'string' ? match.notes.slice(0, 200) : def.notes,
+      updatedAt:
+        typeof match.updatedAt === 'string' && match.updatedAt.trim()
+          ? match.updatedAt
+          : def.updatedAt,
+    };
+  });
+}
+
+export async function listElevenLabsPresets(): Promise<ElevenLabsVoicePreset[]> {
+  const base = buildEnvOverriddenDefaultPresets();
+  const localSaved = readLocalStore().elevenLabsPresets;
+
+  if (!isSupabaseConfigured()) {
+    return localSaved ? normalizeElevenLabsPresetsList(localSaved, base) : base;
+  }
+
+  if (cachedRemotePresets && Date.now() - cachedRemotePresets.loadedAt < 15_000) {
+    return normalizeElevenLabsPresetsList(cachedRemotePresets.presets, base);
+  }
+
+  try {
+    const sb = getSupabase();
+    const { data, error } = await sb.storage
+      .from(getStorageBucket())
+      .download(ELEVENLABS_PRESETS_STORAGE_PATH);
+    if (!error && data) {
+      const text = await data.text();
+      const parsed = JSON.parse(text) as unknown;
+      const normalized = normalizeElevenLabsPresetsList(parsed, base);
+      cachedRemotePresets = { presets: normalized, loadedAt: Date.now() };
+      return normalized;
+    }
+  } catch {
+    // Fallback cleanly to local or env defaults without failing
+  }
+
+  return localSaved ? normalizeElevenLabsPresetsList(localSaved, base) : base;
+}
+
+export async function saveServerElevenLabsPresets(
+  incoming: unknown
+): Promise<ElevenLabsVoicePreset[]> {
+  const current = await listElevenLabsPresets();
+  const normalized = normalizeElevenLabsPresetsList(incoming, current);
+
+  const store = readLocalStore();
+  store.elevenLabsPresets = normalized;
+  writeLocalStore(store);
+
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = getSupabase();
+      const payload = Buffer.from(JSON.stringify(normalized, null, 2), 'utf8');
+      const { error } = await sb.storage
+        .from(getStorageBucket())
+        .upload(ELEVENLABS_PRESETS_STORAGE_PATH, payload, {
+          contentType: 'application/json',
+          upsert: true,
+        });
+      if (error) {
+        console.warn('[Supabase saveElevenLabsPresets] Solo guardado local:', error.message);
+      } else {
+        cachedRemotePresets = { presets: normalized, loadedAt: Date.now() };
+      }
+    } catch (err) {
+      console.warn('[Supabase saveElevenLabsPresets] Excepción, usando almacenamiento local:', err);
+    }
+  }
+
+  return normalized;
+}
+
