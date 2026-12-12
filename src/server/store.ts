@@ -636,6 +636,7 @@ const ALLOWED_ELEVENLABS_MODELS: ReadonlySet<string> = new Set([
   'eleven_multilingual_v2',
   'eleven_flash_v2_5',
   'eleven_turbo_v2_5',
+  'eleven_v4',
 ]);
 
 let cachedRemotePresets: { presets: ElevenLabsVoicePreset[]; loadedAt: number } | null = null;
@@ -647,6 +648,7 @@ function buildEnvOverriddenDefaultPresets(): ElevenLabsVoicePreset[] {
     3: process.env.ELEVENLABS_VOICE_NAVY?.trim(),
     4: process.env.ELEVENLABS_VOICE_MELISA?.trim(),
     5: process.env.ELEVENLABS_VOICE_CAMI?.trim(),
+    6: process.env.ELEVENLABS_VOICE_CAROL?.trim(),
   };
 
   return DEFAULT_ELEVENLABS_PRESETS.map((def) => {

@@ -434,6 +434,13 @@ test('resolveSillyTavernVoice maps Valeria/Barbie/Navy presets, custom IDs, and 
   if (invalidExplicitEleven.engine === 'elevenlabs') {
     assert.equal(invalidExplicitEleven.invalidVoiceId, true);
   }
+
+  const carol = resolveSillyTavernVoice('carol');
+  assert.equal(carol.engine, 'elevenlabs');
+  if (carol.engine === 'elevenlabs') {
+    assert.equal(carol.voiceId, 'GKTNWksJIXAi8F1P2Wfo');
+    assert.equal(carol.modelId, 'eleven_v4');
+  }
 });
 
 test('WAV-only profile helpers validate .wav files and derive clean profile names', () => {

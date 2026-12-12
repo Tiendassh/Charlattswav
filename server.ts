@@ -747,8 +747,8 @@ export function createApiApp(deps: ServerAppDeps = {}): express.Express {
         candidateList = body.presets;
       } else if (typeof body.slot === 'number') {
         const slot = body.slot;
-        if (![1, 2, 3, 4, 5].includes(slot)) {
-          return res.status(400).json({ error: 'El slot debe estar entre 1 y 5.' });
+        if (![1, 2, 3, 4, 5, 6].includes(slot)) {
+          return res.status(400).json({ error: 'El slot debe estar entre 1 y 6.' });
         }
         const rawId = typeof body.voiceId === 'string' ? body.voiceId.trim() : '';
         if (!isValidElevenLabsVoiceId(rawId)) {
@@ -1013,7 +1013,7 @@ export function createApiApp(deps: ServerAppDeps = {}): express.Express {
     }
     try {
       const [voices, presets] = await Promise.all([getCatalogVoices(), getPresets()]);
-      const presetAliases = ['valeria', 'barbie', 'navy', 'melisa', 'cami'];
+      const presetAliases = ['valeria', 'barbie', 'navy', 'melisa', 'cami', 'carol'];
 
       let accountVoices: ElevenLabsAccountVoice[] | null = null;
       let elevenlabsCatalogStatus:

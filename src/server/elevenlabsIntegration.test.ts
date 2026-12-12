@@ -454,3 +454,52 @@ test('/v1/audio/speech and /v1/audio/voices enforce VOZSUR_API_TOKEN Bearer auth
     }
   );
 });
+
+test('POST /v1/audio/speech resolves Carol (slot 6) to GKTNWksJIXAi8F1P2Wfo with model eleven_v4', async () => {
+  const fakeMp3 = Buffer.from([0x49, 0x44, 0x33, 0x04, 0x99]);
+  let capturedUrl = '';
+  let capturedModelId = '';
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    capturedUrl = String(input);
+    const parsedBody = JSON.parse(String(init?.body ?? '{}')) as { model_id?: string };
+    capturedModelId = parsedBody.model_id ?? '';
+    return new Response(fakeMp3, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/mpeg' },
+    });
+  };
+
+  await withEnvOverrides(
+    {
+      ELEVENLABS_API_KEY: 'sk_new_account_carol_123456',
+      VOZSUR_API_TOKEN: undefined,
+    },
+    async () => {
+      await withTestServer(
+        {
+          fetchFn: mockFetch,
+          getElevenLabsPresets: async () => DEFAULT_ELEVENLABS_PRESETS,
+        },
+        async (baseUrl) => {
+          const speechRes = await fetch(`${baseUrl}/v1/audio/speech`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              input: '[soft] Just an open window and a cold cup of coffee.',
+              voice: 'carol',
+            }),
+          });
+          assert.equal(speechRes.status, 200);
+          assert.equal(speechRes.headers.get('content-type'), 'audio/mpeg');
+          assert.equal(
+            capturedUrl,
+            'https://api.elevenlabs.io/v1/text-to-speech/GKTNWksJIXAi8F1P2Wfo?output_format=mp3_44100_128'
+          );
+          assert.equal(capturedModelId, 'eleven_v4');
+          assert.deepEqual(Buffer.from(await speechRes.arrayBuffer()), fakeMp3);
+        }
+      );
+    }
+  );
+});

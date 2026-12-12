@@ -668,6 +668,7 @@ const PRESET_ALIAS_BY_SLOT: Record<number, string[]> = {
   3: ['navy', 'preset-3', 'preset3'],
   4: ['melisa', 'preset-4', 'preset4'],
   5: ['cami', 'preset-5', 'preset5'],
+  6: ['carol', 'preset-6', 'preset6'],
 };
 
 export function resolveSillyTavernVoice(
@@ -684,7 +685,9 @@ export function resolveSillyTavernVoice(
       ? 'eleven_flash_v2_5'
       : mLower === 'eleven_turbo_v2_5'
         ? 'eleven_turbo_v2_5'
-        : 'eleven_multilingual_v2';
+        : mLower === 'eleven_v4'
+          ? 'eleven_v4'
+          : 'eleven_multilingual_v2';
 
   const activePresets = presets.length > 0 ? presets : DEFAULT_ELEVENLABS_PRESETS;
   const slot1 = activePresets.find((p) => p.slot === 1) ?? activePresets[0] ?? DEFAULT_ELEVENLABS_PRESETS[0];
@@ -766,6 +769,7 @@ export function buildSillyTavernVoiceMap(presets: ElevenLabsVoicePreset[]): stri
     `Navy: ${getBySlot(3, 'navy')}`,
     `Melisa: ${getBySlot(4, 'melisa')}`,
     `Cami: ${getBySlot(5, 'cami')}`,
+    `Carol: ${getBySlot(6, 'carol')}`,
     'Julieta: julieta-misiones',
     'Valentina: valentina-ar',
     'Default: valeria',

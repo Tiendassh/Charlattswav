@@ -17,6 +17,7 @@ const ALLOWED_MODELS: ReadonlySet<string> = new Set([
   'eleven_multilingual_v2',
   'eleven_flash_v2_5',
   'eleven_turbo_v2_5',
+  'eleven_v4',
 ]);
 
 function normalizeModelId(value: unknown, fallback: ElevenLabsModelId): ElevenLabsModelId {
@@ -108,6 +109,7 @@ export function loadActiveElevenLabsSlot(
     if (raw === '3') return 3;
     if (raw === '4') return 4;
     if (raw === '5') return 5;
+    if (raw === '6') return 6;
     return 1;
   } catch {
     return 1;

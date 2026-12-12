@@ -25,6 +25,8 @@ services:
         sync: false
       - key: ELEVENLABS_VOICE_CAMI
         sync: false
+      - key: ELEVENLABS_VOICE_CAROL
+        sync: false
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

@@ -263,11 +263,11 @@ export function PromptsAndElevenLabsView({
               id="elevenlabs-presets-heading"
               className="text-lg font-semibold text-slate-900 dark:text-slate-100"
             >
-              Integración ElevenLabs · 5 Presets de ID de Voz
+              Integración ElevenLabs · 6 Presets de ID de Voz
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-400 mt-0.5">
-              Enlazá Valeria, Barbie, Navy, Melisa y Cami con los Voice IDs reales de tu cuenta
-              actual de ElevenLabs para usarlos en el Estudio, Llamadas y SillyTavern.
+              Enlazá Valeria, Barbie, Navy, Melisa, Cami y Carol con los Voice IDs reales de tu
+              cuenta actual de ElevenLabs para usarlos en el Estudio, Llamadas y SillyTavern.
             </p>
           </div>
 
@@ -293,7 +293,7 @@ export function PromptsAndElevenLabsView({
         </div>
 
         {/* Saved Preset Slots */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
           {elevenLabsPresets.map((preset) => {
             const isEditing = editingSlot === preset.slot;
             const isActive = activeSlot === preset.slot;
@@ -422,6 +422,7 @@ export function PromptsAndElevenLabsView({
                   <option value="eleven_multilingual_v2">eleven_multilingual_v2 (Máxima fidelidad)</option>
                   <option value="eleven_flash_v2_5">eleven_flash_v2_5 (Ultra baja latencia)</option>
                   <option value="eleven_turbo_v2_5">eleven_turbo_v2_5 (Balanceado)</option>
+                  <option value="eleven_v4">eleven_v4 (Narrativa y tags expresivos v4)</option>
                 </select>
               </div>
             </div>

@@ -339,6 +339,14 @@ export const DEFAULT_ELEVENLABS_PRESETS: ElevenLabsVoicePreset[] = [
     notes: 'Preset 5 · Voz Cami configurada en ElevenLabs para atención y pruebas.',
     updatedAt: '2026-12-04T00:00:00.000Z',
   },
+  {
+    slot: 6,
+    label: 'Carol · ElevenLabs',
+    voiceId: 'GKTNWksJIXAi8F1P2Wfo',
+    modelId: 'eleven_v4',
+    notes: 'Preset 6 · Voz Carol configurada en ElevenLabs con soporte expresivo eleven_v4.',
+    updatedAt: '2026-12-11T00:00:00.000Z',
+  },
 ];
 
 // IDs semilla pertenecientes a la configuración histórica previa al cambio de cuenta.

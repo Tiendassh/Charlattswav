@@ -56,7 +56,8 @@ export interface ChatterboxSettings {
 export type ElevenLabsModelId =
   | 'eleven_multilingual_v2'
   | 'eleven_flash_v2_5'
-  | 'eleven_turbo_v2_5';
+  | 'eleven_turbo_v2_5'
+  | 'eleven_v4';
 
 export type VoiceIntentionId =
   | 'atencion_empatica'
@@ -117,7 +118,7 @@ export interface ElevenLabsVoiceSettings {
   useSpeakerBoost: boolean;
 }
 
-export type ElevenLabsPresetSlot = 1 | 2 | 3 | 4 | 5;
+export type ElevenLabsPresetSlot = 1 | 2 | 3 | 4 | 5 | 6;
 
 export interface ElevenLabsVoicePreset {
   slot: ElevenLabsPresetSlot;

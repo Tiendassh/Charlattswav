@@ -11,6 +11,7 @@ const ALLOWED_MODELS: ReadonlySet<string> = new Set([
   'eleven_multilingual_v2',
   'eleven_flash_v2_5',
   'eleven_turbo_v2_5',
+  'eleven_v4',
 ]);
 
 export function getConfiguredElevenLabsApiKey(): string | null {

@@ -186,6 +186,7 @@ Barbie: barbie
 Navy: navy
 Melisa: melisa
 Cami: cami
+Carol: carol
 Julieta: julieta-misiones
 Valentina: valentina-ar
 Default: ${engine === 'elevenlabs' ? 'valeria' : engine === 'chatterbox' ? (chatterboxTargetVoice?.id ?? 'valentina-ar') : activeVoice?.id ?? 'valentina-ar'}`;
