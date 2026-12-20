@@ -292,6 +292,114 @@ export function normalizeElevenLabsAgentId(raw: unknown): string | null {
   return trimmed;
 }
 
+export function getConfiguredElevenLabsAgentId(): string | null {
+  const raw = process.env.ELEVENLABS_AGENT_ID?.trim();
+  if (!raw) return null;
+  return normalizeElevenLabsAgentId(raw);
+}
+
+export async function getConvaiConversationToken(
+  agentId: string | undefined,
+  fetchFn: typeof fetch = fetch
+): Promise<{
+  ok: true;
+  agentId: string;
+  token: string;
+  transport: 'webrtc';
+}> {
+  const rawAgent =
+    typeof agentId === 'string' && agentId.trim()
+      ? agentId.trim()
+      : process.env.ELEVENLABS_AGENT_ID?.trim() || '';
+
+  const cleanAgentId = normalizeElevenLabsAgentId(rawAgent);
+  if (!cleanAgentId) {
+    throw Object.assign(
+      new Error(
+        rawAgent
+          ? 'El Agent ID de ElevenLabs no es válido (debe comenzar con "agent_").'
+          : 'Falta configurar ELEVENLABS_AGENT_ID en el entorno del servidor (Render / .env).'
+      ),
+      { statusCode: 400, code: rawAgent ? 'INVALID_AGENT_ID' : 'MISSING_AGENT_ID' }
+    );
+  }
+
+  const apiKey = getConfiguredElevenLabsApiKey();
+  if (!apiKey) {
+    throw Object.assign(
+      new Error(
+        'Falta configurar ELEVENLABS_API_KEY en el servidor (Render / .env) para generar el token WebRTC.'
+      ),
+      { statusCode: 503, code: 'MISSING_ELEVENLABS_KEY' }
+    );
+  }
+
+  const url = `${ELEVENLABS_BASE_URL}/convai/conversation/token?agent_id=${encodeURIComponent(cleanAgentId)}`;
+  const res = await fetchFn(url, {
+    method: 'GET',
+    headers: {
+      'xi-api-key': apiKey,
+      Accept: 'application/json',
+    },
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    const parsed = parseElevenLabsErrorBody(errText, res.status);
+    const errStatus = parsed.errorStatus ?? '';
+
+    if (res.status === 404) {
+      throw Object.assign(
+        new Error(
+          `No se encontró el agente "${cleanAgentId}" en ElevenLabs. Verificá ELEVENLABS_AGENT_ID.`
+        ),
+        { statusCode: 404, code: 'ELEVENLABS_AGENT_NOT_FOUND' }
+      );
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      if (errStatus === 'invalid_api_key') {
+        throw Object.assign(
+          new Error(
+            'La clave ELEVENLABS_API_KEY es inválida o fue revocada en ElevenLabs.'
+          ),
+          { statusCode: 401, code: 'ELEVENLABS_INVALID_API_KEY' }
+        );
+      }
+
+      throw Object.assign(
+        new Error(
+          'La clave ELEVENLABS_API_KEY no tiene permiso para iniciar llamadas con Agents (habilitá convai_write en ElevenLabs).'
+        ),
+        { statusCode: 403, code: 'ELEVENLABS_MISSING_CONVAI_PERMISSION' }
+      );
+    }
+
+    throw Object.assign(
+      new Error(
+        `No se pudo obtener el token de conversación desde ElevenLabs (${parsed.message}).`
+      ),
+      { statusCode: 502, code: 'ELEVENLABS_TOKEN_ERROR' }
+    );
+  }
+
+  const data = (await res.json()) as { token?: unknown };
+  const token = typeof data.token === 'string' && data.token.trim() ? data.token.trim() : '';
+  if (!token) {
+    throw Object.assign(
+      new Error('ElevenLabs no devolvió un token WebRTC válido para este agente.'),
+      { statusCode: 502, code: 'ELEVENLABS_EMPTY_TOKEN' }
+    );
+  }
+
+  return {
+    ok: true,
+    agentId: cleanAgentId,
+    token,
+    transport: 'webrtc',
+  };
+}
+
 export async function getConvaiSignedUrl(
   agentId: string,
   fetchFn: typeof fetch = fetch
@@ -369,4 +477,5 @@ export async function getConvaiSignedUrl(
     fallbackToPublicAgent: !signedUrl,
   };
 }
+
 

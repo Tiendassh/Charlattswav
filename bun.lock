@@ -5,6 +5,7 @@
     "": {
       "name": "react-example",
       "dependencies": {
+        "@breezystack/lamejs": "^1.2.7",
         "@elevenlabs/react": "^1.25.1",
         "@google/genai": "^2.4.0",
         "@supabase/supabase-js": "^2.119.2",
@@ -32,6 +33,8 @@
     },
   },
   "packages": {
+    "@breezystack/lamejs": ["@breezystack/lamejs@1.2.7", "", {}, "sha512-6wc7ck65ctA75Hq7FYHTtTvGnYs6msgdxiSUICQ+A01nVOWg6rqouZB8IdyteRlfpYYiFovkf67dIeOgWIUzTA=="],
+
     "@bufbuild/protobuf": ["@bufbuild/protobuf@1.10.1", "", {}, "sha512-wJ8ReQbHxsAfXhrf9ixl0aYbZorRuOWpBNzm8pL8ftmSxQx/wnJD5Eg861NwJU/czy2VXFIebCeZnZrI9rktIQ=="],
 
     "@elevenlabs/client": ["@elevenlabs/client@1.39.1", "", { "dependencies": { "@elevenlabs/types": "0.32.0", "livekit-client": "^2.21.0" } }, "sha512-fDC9Bxwg+4MNOZk9U6DLfWC8Gl0I+Y+umGLlGRt692o0ULq+jRkz7Hwc2d6dwdSDLsc6mXld6TptsDcISWQFBA=="],

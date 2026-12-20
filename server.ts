@@ -15,6 +15,8 @@ import {
 } from './src/server/geminiClient.ts';
 import {
   DEFAULT_ELEVENLABS_AGENT_ID,
+  getConfiguredElevenLabsAgentId,
+  getConvaiConversationToken,
   getConvaiSignedUrl,
   isElevenLabsConfigured,
   listElevenLabsAccountVoices,
@@ -44,13 +46,16 @@ import {
   isSupabaseConfigured,
   listAllVoices,
   listClips,
+  listConvaiConversations,
   listElevenLabsPresets,
   normalizeElevenLabsPresetsList,
   readClipAudio,
   readSampleAudio,
   removeClip,
   removeClonedVoice,
+  removeConvaiConversation,
   saveClipAudio,
+  saveConvaiConversation,
   saveReferenceSample,
   saveServerElevenLabsPresets,
 } from './src/server/store.ts';
@@ -83,6 +88,9 @@ import type {
   ChatterboxMoodId,
   CloningEngine,
   ContextScenarioId,
+  ConvaiConversationRecord,
+  ConvaiTranscriptEntry,
+  DeliveryScenarioId,
   DialogueLine,
   ElevenLabsAccountVoice,
   ElevenLabsVoicePreset,
@@ -178,6 +186,11 @@ export interface ServerAppDeps {
   getElevenLabsPresets?: () => Promise<ElevenLabsVoicePreset[]>;
   saveElevenLabsPresets?: (presets: unknown) => Promise<ElevenLabsVoicePreset[]>;
   listVoicesFn?: () => Promise<VoiceProfile[]>;
+  listConvaiConversationsFn?: () => Promise<ConvaiConversationRecord[]>;
+  saveConvaiConversationFn?: (
+    record: ConvaiConversationRecord
+  ) => Promise<ConvaiConversationRecord>;
+  removeConvaiConversationFn?: (id: string) => Promise<boolean>;
 }
 
 export function createApiApp(deps: ServerAppDeps = {}): express.Express {
@@ -185,6 +198,9 @@ export function createApiApp(deps: ServerAppDeps = {}): express.Express {
   const getPresets = deps.getElevenLabsPresets ?? listElevenLabsPresets;
   const savePresets = deps.saveElevenLabsPresets ?? saveServerElevenLabsPresets;
   const getCatalogVoices = deps.listVoicesFn ?? listAllVoices;
+  const getConvaiHistory = deps.listConvaiConversationsFn ?? listConvaiConversations;
+  const saveConvaiHistory = deps.saveConvaiConversationFn ?? saveConvaiConversation;
+  const deleteConvaiHistory = deps.removeConvaiConversationFn ?? removeConvaiConversation;
 
   const app = express();
   app.set('trust proxy', true);
@@ -198,6 +214,7 @@ export function createApiApp(deps: ServerAppDeps = {}): express.Express {
       modelText: 'gemini-4-hydrogen',
       storageBackend: isSupabaseConfigured() ? 'supabase' : 'local',
       elevenlabsConfigured: isElevenLabsConfigured(),
+      elevenlabsAgentConfigured: Boolean(getConfiguredElevenLabsAgentId()),
       chatterboxConfigured: chatterbox.configured,
       chatterboxBackend: chatterbox.backend,
     });
@@ -784,6 +801,147 @@ export function createApiApp(deps: ServerAppDeps = {}): express.Express {
     } catch (err) {
       console.error('[PUT /api/elevenlabs/presets]', err);
       return res.status(500).json({ error: 'No se pudieron guardar los presets de ElevenLabs.' });
+    }
+  });
+
+  app.get('/api/elevenlabs/conversation-token', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    try {
+      const requestedAgentId =
+        typeof req.query.agentId === 'string' && req.query.agentId.trim()
+          ? req.query.agentId.trim()
+          : typeof req.query.agent_id === 'string' && req.query.agent_id.trim()
+            ? req.query.agent_id.trim()
+            : undefined;
+
+      const result = await getConvaiConversationToken(requestedAgentId, fetchFn);
+      return res.json(result);
+    } catch (err) {
+      const errObj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : {};
+      const status = typeof errObj.statusCode === 'number' ? errObj.statusCode : 500;
+      const code = typeof errObj.code === 'string' ? errObj.code : 'ELEVENLABS_TOKEN_ERROR';
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Error al generar el token WebRTC para ElevenLabs Agents.';
+      console.warn('[GET /api/elevenlabs/conversation-token]', status, code);
+      return res.status(status >= 400 ? status : 500).json({ ok: false, error: msg, code });
+    }
+  });
+
+  app.get('/api/elevenlabs/conversations', async (_req, res) => {
+    try {
+      const conversations = await getConvaiHistory();
+      return res.json({ ok: true, conversations });
+    } catch (err) {
+      console.error('[GET /api/elevenlabs/conversations]', err);
+      return res
+        .status(500)
+        .json({ ok: false, error: 'No se pudo cargar el historial de llamadas en vivo.' });
+    }
+  });
+
+  app.post('/api/elevenlabs/conversations', async (req, res) => {
+    try {
+      const body = req.body as Record<string, unknown>;
+      const rawConversationId =
+        typeof body.conversationId === 'string' ? body.conversationId.trim().slice(0, 120) : '';
+      const rawAgentId = typeof body.agentId === 'string' ? body.agentId.trim() : '';
+      const cleanAgentId =
+        normalizeElevenLabsAgentId(rawAgentId) || getConfiguredElevenLabsAgentId() || '';
+
+      if (!rawConversationId || !cleanAgentId) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Se requiere conversationId y un agentId válido para guardar la llamada.',
+        });
+      }
+
+      const rawTranscript = Array.isArray(body.transcript) ? body.transcript : [];
+      const transcript: ConvaiTranscriptEntry[] = rawTranscript
+        .filter(
+          (item): item is Record<string, unknown> =>
+            typeof item === 'object' && item !== null && typeof item.text === 'string'
+        )
+        .slice(0, 200)
+        .map((item, idx): ConvaiTranscriptEntry => {
+          const kind: ConvaiTranscriptEntry['kind'] =
+            item.kind === 'user' || item.kind === 'tool' ? item.kind : 'agent';
+          const toolStatus: ConvaiTranscriptEntry['toolStatus'] =
+            item.toolStatus === 'running' || item.toolStatus === 'ok' || item.toolStatus === 'error'
+              ? item.toolStatus
+              : undefined;
+          return {
+            id:
+              typeof item.id === 'string' && item.id.trim()
+                ? item.id.trim().slice(0, 100)
+                : `entry-${idx}`,
+            kind,
+            text: String(item.text).trim().slice(0, 2000),
+            timestampSec:
+              typeof item.timestampSec === 'number' && Number.isFinite(item.timestampSec)
+                ? Math.max(0, Math.round(item.timestampSec))
+                : 0,
+            toolName:
+              typeof item.toolName === 'string' ? item.toolName.trim().slice(0, 80) : undefined,
+            toolStatus,
+          };
+        })
+        .filter((entry) => entry.text.length > 0);
+
+      const allowedScenarios = new Set<string>([
+        'pedido_demorado',
+        'producto_faltante',
+        'cambio_direccion',
+        'pago_rechazado',
+        'repartidor_en_puerta',
+      ]);
+      const scenarioId =
+        typeof body.scenarioId === 'string' && allowedScenarios.has(body.scenarioId)
+          ? (body.scenarioId as DeliveryScenarioId)
+          : undefined;
+
+      const record: ConvaiConversationRecord = {
+        id: sanitizeId(rawConversationId) || `conv-${crypto.randomUUID()}`,
+        conversationId: rawConversationId,
+        agentId: cleanAgentId,
+        connectionMode: body.connectionMode === 'websocket' ? 'websocket' : 'webrtc',
+        scenarioId,
+        orderCode:
+          typeof body.orderCode === 'string' ? body.orderCode.trim().slice(0, 40) : undefined,
+        durationSec:
+          typeof body.durationSec === 'number' && Number.isFinite(body.durationSec)
+            ? Math.max(0, Math.round(body.durationSec))
+            : 0,
+        status:
+          body.status === 'error' || body.status === 'interrupted' ? body.status : 'completed',
+        transcript,
+        createdAt: new Date().toISOString(),
+      };
+
+      const saved = await saveConvaiHistory(record);
+      return res.status(201).json({ ok: true, conversation: saved });
+    } catch (err) {
+      console.error('[POST /api/elevenlabs/conversations]', err);
+      return res
+        .status(500)
+        .json({ ok: false, error: 'No se pudo guardar la transcripción de la llamada.' });
+    }
+  });
+
+  app.delete('/api/elevenlabs/conversations/:id', async (req, res) => {
+    try {
+      const removed = await deleteConvaiHistory(req.params.id);
+      if (!removed) {
+        return res.status(404).json({ ok: false, error: 'Conversación no encontrada.' });
+      }
+      return res.json({ ok: true });
+    } catch (err) {
+      console.error('[DELETE /api/elevenlabs/conversations/:id]', err);
+      return res
+        .status(500)
+        .json({ ok: false, error: 'No se pudo eliminar la conversación.' });
     }
   });
 

@@ -689,6 +689,8 @@ export function DeliveryCallView({
         <LiveElevenLabsAgentPanel
           scenario={scenario}
           onSelectScenario={handleScenarioChange}
+          agentName={activeVoiceLabel}
+          agentAvatarUrl={selectedVoice?.avatarUrl}
         />
       ) : (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

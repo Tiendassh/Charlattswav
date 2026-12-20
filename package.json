@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit"
   },
   "dependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "@elevenlabs/react": "^1.25.1",
     "@google/genai": "^2.4.0",
     "@supabase/supabase-js": "^2.119.2",

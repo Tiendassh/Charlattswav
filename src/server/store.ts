@@ -15,6 +15,7 @@ import type {
   ChatterboxSettings,
   CloningEngine,
   ContextScenarioId,
+  ConvaiConversationRecord,
   ElevenLabsModelId,
   ElevenLabsVoicePreset,
   GeminiVoiceName,
@@ -33,6 +34,7 @@ interface PersistedData {
   clonedVoices: VoiceProfile[];
   clips: GeneratedClip[];
   elevenLabsPresets?: ElevenLabsVoicePreset[];
+  convaiConversations?: ConvaiConversationRecord[];
 }
 
 interface ClonedVoiceRow {
@@ -126,6 +128,9 @@ function readLocalStore(): PersistedData {
       elevenLabsPresets: Array.isArray(parsed.elevenLabsPresets)
         ? parsed.elevenLabsPresets
         : undefined,
+      convaiConversations: Array.isArray(parsed.convaiConversations)
+        ? parsed.convaiConversations
+        : [],
     };
   } catch {
     return {
@@ -761,5 +766,98 @@ export async function saveServerElevenLabsPresets(
   }
 
   return normalized;
+}
+
+const CONVAI_HISTORY_STORAGE_PATH = 'config/convai-conversations.json';
+const MAX_CONVAI_HISTORY = 50;
+
+export async function listConvaiConversations(): Promise<ConvaiConversationRecord[]> {
+  const localHistory = readLocalStore().convaiConversations ?? [];
+  if (!isSupabaseConfigured()) {
+    return localHistory.slice(0, MAX_CONVAI_HISTORY);
+  }
+
+  try {
+    const sb = getSupabase();
+    const { data, error } = await sb.storage
+      .from(getStorageBucket())
+      .download(CONVAI_HISTORY_STORAGE_PATH);
+    if (!error && data) {
+      const text = await data.text();
+      const parsed = JSON.parse(text) as unknown;
+      if (Array.isArray(parsed)) {
+        const remote = parsed as ConvaiConversationRecord[];
+        const seen = new Set(remote.map((r) => r.id));
+        return [...remote, ...localHistory.filter((l) => !seen.has(l.id))]
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+          .slice(0, MAX_CONVAI_HISTORY);
+      }
+    }
+  } catch {
+    // Fallback cleanly to local history
+  }
+
+  return localHistory.slice(0, MAX_CONVAI_HISTORY);
+}
+
+export async function saveConvaiConversation(
+  record: ConvaiConversationRecord
+): Promise<ConvaiConversationRecord> {
+  const current = await listConvaiConversations();
+  const next = [record, ...current.filter((item) => item.id !== record.id)]
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, MAX_CONVAI_HISTORY);
+
+  const store = readLocalStore();
+  store.convaiConversations = next;
+  writeLocalStore(store);
+
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = getSupabase();
+      const payload = Buffer.from(JSON.stringify(next, null, 2), 'utf8');
+      const { error } = await sb.storage
+        .from(getStorageBucket())
+        .upload(CONVAI_HISTORY_STORAGE_PATH, payload, {
+          contentType: 'application/json',
+          upsert: true,
+        });
+      if (error) {
+        console.warn('[Supabase saveConvaiConversation] Solo guardado local:', error.message);
+      }
+    } catch (err) {
+      console.warn('[Supabase saveConvaiConversation] Excepción, usando local:', err);
+    }
+  }
+
+  return record;
+}
+
+export async function removeConvaiConversation(id: string): Promise<boolean> {
+  const safe = sanitizeId(id);
+  const current = await listConvaiConversations();
+  const next = current.filter((item) => item.id !== safe);
+  if (next.length === current.length) return false;
+
+  const store = readLocalStore();
+  store.convaiConversations = next;
+  writeLocalStore(store);
+
+  if (isSupabaseConfigured()) {
+    try {
+      const sb = getSupabase();
+      const payload = Buffer.from(JSON.stringify(next, null, 2), 'utf8');
+      await sb.storage
+        .from(getStorageBucket())
+        .upload(CONVAI_HISTORY_STORAGE_PATH, payload, {
+          contentType: 'application/json',
+          upsert: true,
+        });
+    } catch (err) {
+      console.warn('[Supabase removeConvaiConversation]', err);
+    }
+  }
+
+  return true;
 }
 

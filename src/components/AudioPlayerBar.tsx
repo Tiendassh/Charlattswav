@@ -9,6 +9,8 @@ interface AudioPlayerBarProps {
   durationSec?: number;
   latencyMs?: number;
   autoPlay?: boolean;
+  formatLabel?: string;
+  downloadExt?: 'mp3' | 'wav';
 }
 
 export function AudioPlayerBar({
@@ -18,6 +20,8 @@ export function AudioPlayerBar({
   durationSec,
   latencyMs,
   autoPlay = false,
+  formatLabel,
+  downloadExt,
 }: AudioPlayerBarProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -67,6 +71,9 @@ export function AudioPlayerBar({
 
   const effectiveDuration = totalDuration > 0 ? totalDuration : durationSec || 1;
   const progressPct = Math.min(100, Math.max(0, (currentTime / effectiveDuration) * 100));
+  const resolvedExt = downloadExt ?? (src.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav');
+  const resolvedFormatLabel =
+    formatLabel ?? (resolvedExt === 'mp3' ? 'MP3 44.1kHz' : 'WAV 24kHz');
 
   return (
     <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4">
@@ -109,9 +116,7 @@ export function AudioPlayerBar({
                 </>
               )}
               <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
-                {src.toLowerCase().endsWith('.mp3') ? 'MP3 44.1kHz' : 'WAV 24kHz'}
-              </span>
+              <span className="font-mono tabular-nums">{resolvedFormatLabel}</span>
             </div>
           </div>
         </div>
@@ -140,12 +145,12 @@ export function AudioPlayerBar({
 
           <a
             href={src}
-            download={`${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${src.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav'}`}
+            download={`${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.${resolvedExt}`}
             aria-label={`Descargar audio de ${title}`}
             className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{src.toLowerCase().endsWith('.mp3') ? 'MP3' : 'WAV'}</span>
+            <span>{resolvedExt.toUpperCase()}</span>
           </a>
         </div>
       </div>

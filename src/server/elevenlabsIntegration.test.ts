@@ -3,7 +3,7 @@ import http from 'node:http';
 import test from 'node:test';
 import { createApiApp, type ServerAppDeps } from '../../server.ts';
 import { DEFAULT_ELEVENLABS_PRESETS } from '../data/catalog.ts';
-import type { ElevenLabsVoicePreset } from '../types/voice.ts';
+import type { ConvaiConversationRecord, ElevenLabsVoicePreset } from '../types/voice.ts';
 
 async function withTestServer(
   deps: ServerAppDeps,
@@ -503,3 +503,268 @@ test('POST /v1/audio/speech resolves Carol (slot 6) to GKTNWksJIXAi8F1P2Wfo with
     }
   );
 });
+
+test('GET /api/health reports elevenlabsAgentConfigured without leaking agent id or API key', async () => {
+  const secretKey = 'sk_secret_convai_key_000111';
+  const agentId = 'agent_secret_test_id_2026';
+
+  await withEnvOverrides(
+    {
+      ELEVENLABS_API_KEY: secretKey,
+      ELEVENLABS_AGENT_ID: agentId,
+    },
+    async () => {
+      await withTestServer({}, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/health`);
+        assert.equal(res.status, 200);
+        const raw = await res.text();
+        const body = JSON.parse(raw) as {
+          ok: boolean;
+          elevenlabsConfigured: boolean;
+          elevenlabsAgentConfigured: boolean;
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.elevenlabsConfigured, true);
+        assert.equal(body.elevenlabsAgentConfigured, true);
+        assert.equal(raw.includes(secretKey), false);
+        assert.equal(raw.includes(agentId), false);
+      });
+    }
+  );
+});
+
+test('GET /api/elevenlabs/conversation-token returns ephemeral token with no-store header and never leaks API key', async () => {
+  const secretKey = 'sk_convai_server_only_key_999';
+  const agentId = 'agent_01delivery2026abc';
+  const ephemeralToken = 'rtc_ephemeral_token_xyz_123';
+  let capturedUrl = '';
+  let capturedKey = '';
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    capturedUrl = String(input);
+    capturedKey = new Headers(init?.headers).get('xi-api-key') ?? '';
+    return new Response(JSON.stringify({ token: ephemeralToken }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+
+  await withEnvOverrides(
+    {
+      ELEVENLABS_API_KEY: secretKey,
+      ELEVENLABS_AGENT_ID: agentId,
+    },
+    async () => {
+      await withTestServer({ fetchFn: mockFetch }, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 200);
+        assert.match(res.headers.get('cache-control') ?? '', /no-store/);
+        const raw = await res.text();
+        assert.equal(raw.includes(secretKey), false);
+        const body = JSON.parse(raw) as {
+          ok: boolean;
+          agentId: string;
+          token: string;
+          transport: string;
+        };
+        assert.equal(body.ok, true);
+        assert.equal(body.agentId, agentId);
+        assert.equal(body.token, ephemeralToken);
+        assert.equal(body.transport, 'webrtc');
+        assert.equal(
+          capturedUrl,
+          `https://api.elevenlabs.io/v1/convai/conversation/token?agent_id=${encodeURIComponent(agentId)}`
+        );
+        assert.equal(capturedKey, secretKey);
+      });
+    }
+  );
+});
+
+test('GET /api/elevenlabs/conversation-token returns clear errors for missing key, missing/invalid agent, permission denied, and missing agent', async () => {
+  // 1. Missing ELEVENLABS_API_KEY -> 503
+  await withEnvOverrides(
+    { ELEVENLABS_API_KEY: undefined, ELEVENLABS_AGENT_ID: 'agent_valid_test_1234' },
+    async () => {
+      await withTestServer({}, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 503);
+        const body = (await res.json()) as { ok: boolean; code: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'MISSING_ELEVENLABS_KEY');
+      });
+    }
+  );
+
+  // 2. Missing ELEVENLABS_AGENT_ID -> 400
+  await withEnvOverrides(
+    { ELEVENLABS_API_KEY: 'sk_test_123456', ELEVENLABS_AGENT_ID: undefined },
+    async () => {
+      await withTestServer({}, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 400);
+        const body = (await res.json()) as { ok: boolean; code: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'MISSING_AGENT_ID');
+
+        // 3. Invalid agentId override -> 400
+        const badRes = await fetch(
+          `${baseUrl}/api/elevenlabs/conversation-token?agentId=not_an_agent`
+        );
+        assert.equal(badRes.status, 400);
+        const badBody = (await badRes.json()) as { ok: boolean; code: string };
+        assert.equal(badBody.ok, false);
+        assert.equal(badBody.code, 'INVALID_AGENT_ID');
+      });
+    }
+  );
+
+  // 4. Upstream 403 missing convai_write -> 403
+  await withEnvOverrides(
+    { ELEVENLABS_API_KEY: 'sk_test_no_convai', ELEVENLABS_AGENT_ID: 'agent_valid_test_1234' },
+    async () => {
+      const fetch403: typeof fetch = async () =>
+        new Response(
+          JSON.stringify({
+            detail: { status: 'missing_permissions', message: 'Missing convai_write' },
+          }),
+          { status: 403, headers: { 'Content-Type': 'application/json' } }
+        );
+      await withTestServer({ fetchFn: fetch403 }, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 403);
+        const body = (await res.json()) as { ok: boolean; code: string; error: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'ELEVENLABS_MISSING_CONVAI_PERMISSION');
+        assert.match(body.error, /convai_write/);
+      });
+
+      // 5. Upstream 401 invalid_api_key -> 401
+      const fetch401Invalid: typeof fetch = async () =>
+        new Response(
+          JSON.stringify({
+            detail: { status: 'invalid_api_key', message: 'Invalid API key' },
+          }),
+          { status: 401, headers: { 'Content-Type': 'application/json' } }
+        );
+      await withTestServer({ fetchFn: fetch401Invalid }, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 401);
+        const body = (await res.json()) as { ok: boolean; code: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'ELEVENLABS_INVALID_API_KEY');
+      });
+
+      // 6. Upstream 404 agent not found -> 404
+      const fetch404: typeof fetch = async () =>
+        new Response(JSON.stringify({ detail: { message: 'Agent not found' } }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      await withTestServer({ fetchFn: fetch404 }, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 404);
+        const body = (await res.json()) as { ok: boolean; code: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'ELEVENLABS_AGENT_NOT_FOUND');
+      });
+
+      // 7. Upstream 200 with empty token -> 502
+      const fetchEmpty: typeof fetch = async () =>
+        new Response(JSON.stringify({ token: '   ' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      await withTestServer({ fetchFn: fetchEmpty }, async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/elevenlabs/conversation-token`);
+        assert.equal(res.status, 502);
+        const body = (await res.json()) as { ok: boolean; code: string };
+        assert.equal(body.ok, false);
+        assert.equal(body.code, 'ELEVENLABS_EMPTY_TOKEN');
+      });
+    }
+  );
+});
+
+test('POST, GET, and DELETE /api/elevenlabs/conversations validate, sanitize, and manage history', async () => {
+  const memory: ConvaiConversationRecord[] = [];
+  const deps: ServerAppDeps = {
+    listConvaiConversationsFn: async () => [...memory],
+    saveConvaiConversationFn: async (record) => {
+      const idx = memory.findIndex((item) => item.id === record.id);
+      if (idx >= 0) memory[idx] = record;
+      else memory.unshift(record);
+      return record;
+    },
+    removeConvaiConversationFn: async (id) => {
+      const idx = memory.findIndex((item) => item.id === id);
+      if (idx === -1) return false;
+      memory.splice(idx, 1);
+      return true;
+    },
+  };
+
+  await withEnvOverrides({ ELEVENLABS_AGENT_ID: 'agent_history_test_123' }, async () => {
+    await withTestServer(deps, async (baseUrl) => {
+      // 1. Missing conversationId -> 400
+      const invalidRes = await fetch(`${baseUrl}/api/elevenlabs/conversations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'agent_history_test_123', transcript: [] }),
+      });
+      assert.equal(invalidRes.status, 400);
+
+      // 2. Valid POST -> 201 with sanitized transcript
+      const createRes = await fetch(`${baseUrl}/api/elevenlabs/conversations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversationId: 'conv_abc123',
+          agentId: 'agent_history_test_123',
+          connectionMode: 'webrtc',
+          scenarioId: 'pedido_demorado',
+          orderCode: 'VS-1042',
+          durationSec: 47.8,
+          status: 'completed',
+          transcript: [
+            { id: 't1', kind: 'user', text: 'Hola, mi pedido está demorado', timestampSec: 2 },
+            { id: 't2', kind: 'unexpected', text: '   ', timestampSec: 3 },
+            { id: 't3', kind: 'unexpected', text: 'Ya reviso tu orden VS-1042.', timestampSec: 5 },
+          ],
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as {
+        ok: boolean;
+        conversation: ConvaiConversationRecord;
+      };
+      assert.equal(created.ok, true);
+      assert.equal(created.conversation.conversationId, 'conv_abc123');
+      assert.equal(created.conversation.durationSec, 48);
+      assert.equal(created.conversation.transcript.length, 2);
+      assert.equal(created.conversation.transcript[1].kind, 'agent');
+
+      // 3. GET lists saved conversation
+      const listRes = await fetch(`${baseUrl}/api/elevenlabs/conversations`);
+      assert.equal(listRes.status, 200);
+      const listData = (await listRes.json()) as {
+        ok: boolean;
+        conversations: ConvaiConversationRecord[];
+      };
+      assert.equal(listData.ok, true);
+      assert.equal(listData.conversations.length, 1);
+
+      // 4. DELETE existing -> 200, missing -> 404
+      const delRes = await fetch(`${baseUrl}/api/elevenlabs/conversations/conv_abc123`, {
+        method: 'DELETE',
+      });
+      assert.equal(delRes.status, 200);
+
+      const delMissing = await fetch(`${baseUrl}/api/elevenlabs/conversations/no_existe`, {
+        method: 'DELETE',
+      });
+      assert.equal(delMissing.status, 404);
+    });
+  });
+});
+

@@ -269,3 +269,24 @@ export interface CallChecklistItem {
   hint: string;
 }
 
+export interface ConvaiTranscriptEntry {
+  id: string;
+  kind: 'agent' | 'user' | 'tool';
+  text: string;
+  timestampSec: number;
+  toolName?: string;
+  toolStatus?: 'running' | 'ok' | 'error';
+}
+
+export interface ConvaiConversationRecord {
+  id: string;
+  conversationId: string;
+  agentId: string;
+  connectionMode: 'webrtc' | 'websocket';
+  scenarioId?: DeliveryScenarioId;
+  orderCode?: string;
+  durationSec: number;
+  status: 'completed' | 'error' | 'interrupted';
+  transcript: ConvaiTranscriptEntry[];
+  createdAt: string;
+}

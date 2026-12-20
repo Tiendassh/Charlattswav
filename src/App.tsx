@@ -3,6 +3,7 @@ import {
   AudioLines,
   CheckSquare,
   Code2,
+  Gift,
   Menu,
   Mic2,
   Moon,
@@ -50,9 +51,10 @@ import { QaBatchView } from './components/QaBatchView';
 import { IntegrationView } from './components/IntegrationView';
 import { PromptsAndElevenLabsView } from './components/PromptsAndElevenLabsView';
 import { DeliveryCallView } from './components/DeliveryCallView';
+import { HolidayGreetingView } from './components/HolidayGreetingView';
 import { VoiceAvatar } from './components/VoiceAvatar';
 
-type ActiveTab = 'studio' | 'calls' | 'cloning' | 'prompts' | 'qa' | 'integration';
+type ActiveTab = 'studio' | 'calls' | 'greetings' | 'cloning' | 'prompts' | 'qa' | 'integration';
 
 interface AppProps {
   initialTheme?: ThemeMode;
@@ -70,6 +72,12 @@ const NAV_ITEMS: Array<{
     label: 'Módulo de Llamadas',
     breadcrumb: 'Simulador de Llamadas · Delivery',
     icon: PhoneCall,
+  },
+  {
+    id: 'greetings',
+    label: 'Saludo Fiestas',
+    breadcrumb: 'Saludo de Fiestas · Navidad y Año Nuevo',
+    icon: Gift,
   },
   { id: 'cloning', label: 'Clonación de Voz', breadcrumb: 'Clonación de Voz', icon: Mic2 },
   {
@@ -492,6 +500,25 @@ export default function App({ initialTheme }: AppProps) {
               onClipGenerated={handleClipGenerated}
               elevenlabsConfigured={elevenlabsConfigured}
               chatterboxConfigured={chatterboxConfigured}
+            />
+          )}
+
+          {activeTab === 'greetings' && (
+            <HolidayGreetingView
+              voices={voices}
+              selectedVoiceId={selectedVoiceId}
+              onSelectVoice={setSelectedVoiceId}
+              engine={engine}
+              onChangeEngine={setEngine}
+              elevenLabsPresets={elevenLabsPresets}
+              activeElevenLabsSlot={activeElevenLabsSlot}
+              onSelectElevenLabsSlot={handleSelectElevenLabsSlot}
+              elevenLabsSettings={elevenLabsSettings}
+              overrides={overrides}
+              elevenlabsConfigured={elevenlabsConfigured}
+              chatterboxConfigured={chatterboxConfigured}
+              onClipGenerated={handleClipGenerated}
+              onOpenPromptsTab={() => handleSelectTab('prompts')}
             />
           )}
 
